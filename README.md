@@ -36,3 +36,7 @@ requirements at the test site.
 GitHub Actions also runs the NFSv4.2 integration test against a temporary
 read-only loopback export on Ubuntu and the ACL-unavailable test on a
 temporary exFAT image on macOS.
+
+## License
+
+Licensed under the [MIT License](LICENSE).
