@@ -39,7 +39,7 @@ jobs:
             rmdir "$volume" "$fixture"
           }
           trap cleanup EXIT
-          hdiutil create -size 64m -format UDRW -layout NONE -fs ExFAT "$image"
+          hdiutil create -size 64m -layout NONE -fs ExFAT "$image"
           hdiutil attach -nobrowse -mountpoint "$volume" "$image"
           mounted=true
           LIBPERM_MACOS_NO_ACL_ROOT="$volume" cargo test --locked --test macos_inspect \
