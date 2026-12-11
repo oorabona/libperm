@@ -35,6 +35,7 @@ name = "libperm"
 version = "0.1.0"
 dependencies = [
  "file-acl",
+ "libc",
  "rustix",
  "windows-sys",
  "xattr",

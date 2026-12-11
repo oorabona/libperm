@@ -1,4 +1,4 @@
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 #[test]
 fn inspection_is_unsupported() {
     for mode in [

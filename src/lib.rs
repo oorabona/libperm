@@ -5,6 +5,11 @@ use std::{ffi::OsString, io, path::Path};
 #[cfg(target_os = "linux")]
 mod linux;
 mod linux_model;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(any(target_os = "macos", test))]
+mod macos_acl;
+mod macos_model;
 #[cfg(windows)]
 mod windows;
 
@@ -12,6 +17,7 @@ pub use linux_model::{
     LinuxAcl, LinuxAclState, LinuxInspection, LinuxNfsV4Ace, LinuxPosixAcl, LinuxPosixEntry,
     LinuxPosixQualifier,
 };
+pub use macos_model::{MacosAce, MacosAceKind, MacosAcl, MacosExtendedAcl, MacosInspection};
 
 /// How to handle a symbolic link in the final component of the path.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -32,7 +38,8 @@ pub enum LinkMode {
 /// [`WindowsDacl::Unavailable`]. On Linux, permission metadata includes
 /// numeric ownership, mode and the POSIX or NFSv4 ACL exposed by the filesystem.
 /// The Linux backend uses procfs at `/proc/self/fd` to read attributes of the
-/// same object throughout the inspection.
+/// same object throughout the inspection. macOS reports BSD ownership and
+/// mode alongside the native extended ACL.
 ///
 /// Inspection does not read file contents or audit policy, change permissions,
 /// or calculate effective access.
@@ -40,8 +47,8 @@ pub enum LinkMode {
 /// # Errors
 ///
 /// Errors such as `NotFound` or `PermissionDenied` are returned by the
-/// operating system. On platforms without a backend, including macOS, this
-/// returns `Unsupported` without accessing the path.
+/// operating system. On platforms without a backend, this returns
+/// `Unsupported` without accessing the path.
 pub fn inspect(path: impl AsRef<Path>, link_mode: LinkMode) -> io::Result<Inspection> {
     #[cfg(windows)]
     {
@@ -51,7 +58,11 @@ pub fn inspect(path: impl AsRef<Path>, link_mode: LinkMode) -> io::Result<Inspec
     {
         linux::inspect(path.as_ref(), link_mode).map(Inspection::Linux)
     }
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(target_os = "macos")]
+    {
+        macos::inspect(path.as_ref(), link_mode).map(Inspection::Macos)
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
         let _ = (path, link_mode);
         Err(io::Error::new(
@@ -67,6 +78,7 @@ pub fn inspect(path: impl AsRef<Path>, link_mode: LinkMode) -> io::Result<Inspec
 pub enum Inspection {
     Windows(WindowsInspection),
     Linux(LinuxInspection),
+    Macos(MacosInspection),
 }
 
 /// The owner and discretionary access rules returned by Windows.
