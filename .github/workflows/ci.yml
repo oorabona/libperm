@@ -24,4 +24,24 @@ jobs:
       - run: rustc --version --verbose
       - run: cargo fmt --all --check
       - run: cargo test --locked
+      - name: Test unavailable ACLs on exFAT
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          fixture=$(mktemp -d "$RUNNER_TEMP/libperm-exfat.XXXXXX")
+          image="$fixture/fixture.dmg"
+          volume="$fixture/volume"
+          mkdir "$volume"
+          mounted=false
+          cleanup() {
+            if "$mounted"; then hdiutil detach "$volume"; fi
+            rm -f "$image"
+            rmdir "$volume" "$fixture"
+          }
+          trap cleanup EXIT
+          hdiutil create -size 64m -format UDRW -layout NONE -fs ExFAT "$image"
+          hdiutil attach -nobrowse -mountpoint "$volume" "$image"
+          mounted=true
+          LIBPERM_MACOS_NO_ACL_ROOT="$volume" cargo test --locked --test macos_inspect \
+            reports_unavailable_acl_and_retains_bsd_metadata -- --ignored --exact
       - run: cargo clippy --locked --all-targets -- -D warnings
