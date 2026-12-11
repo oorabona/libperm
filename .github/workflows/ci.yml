@@ -24,6 +24,48 @@ jobs:
       - run: rustc --version --verbose
       - run: cargo fmt --all --check
       - run: cargo test --locked
+      - name: Test a loopback NFSv4.2 export
+        if: runner.os == 'Linux'
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          fixture=$(mktemp -d "$RUNNER_TEMP/libperm-nfsv4.XXXXXX")
+          export_root="$fixture/export"
+          client_root="$fixture/client"
+          config=/etc/nfs.conf.d/libperm-ci.conf
+          exported=false
+          started=false
+          cleanup() {
+            if mountpoint -q "$client_root"; then sudo umount "$client_root"; fi
+            if "$exported"; then sudo exportfs -u "127.0.0.1:$export_root"; fi
+            if "$started"; then sudo systemctl stop nfs-server.service; fi
+            sudo rm -f "$config"
+            rm -f "$export_root/with-acl" "$export_root/link" "$export_root/dangling"
+            rmdir "$export_root/directory" "$export_root" "$client_root" "$fixture"
+          }
+          mkdir -m 0755 "$export_root" "$export_root/directory" "$client_root"
+          trap cleanup EXIT
+
+          sudo install -d /etc/nfs.conf.d
+          printf '[nfsd]\nhost=127.0.0.1\nvers3=n\nudp=n\ngrace-time=5\n' | sudo tee "$config" >/dev/null
+          sudo apt-get update -qq
+          started=true
+          sudo apt-get install -y --no-install-recommends acl nfs-kernel-server
+          sudo systemctl start nfs-server.service
+
+          touch "$export_root/with-acl"
+          chmod 0600 "$export_root/with-acl"
+          setfacl -m u:1234567:r-- "$export_root/with-acl"
+          setfacl -d -m u::rwx,u:1234567:r-x,g::r-x,m::r-x,o::r-x "$export_root/directory"
+          ln -s with-acl "$export_root/link"
+          ln -s missing "$export_root/dangling"
+
+          sudo exportfs -i -o ro,root_squash,no_subtree_check,fsid=0 "127.0.0.1:$export_root"
+          exported=true
+          sudo timeout 30s mount -t nfs -o vers=4.2,proto=tcp,ro,nosuid,nodev,noexec 127.0.0.1:/ "$client_root"
+          findmnt --mountpoint "$client_root" --output SOURCE,FSTYPE,OPTIONS
+          LIBPERM_NFS_TEST_ROOT="$client_root" cargo test --locked --test linux_inspect \
+            reads_real_nfsv4_file_directory_and_link_acls -- --ignored --exact
       - name: Test unavailable ACLs on exFAT
         if: runner.os == 'macOS'
         shell: bash

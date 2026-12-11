@@ -32,3 +32,7 @@ for the platform-specific details.
 Run `cargo test --locked`. Tests that require a specially prepared volume,
 NFSv4 export, or additional permissions are marked ignored and document their
 requirements at the test site.
+
+GitHub Actions also runs the NFSv4.2 integration test against a temporary
+read-only loopback export on Ubuntu and the ACL-unavailable test on a
+temporary exFAT image on macOS.
