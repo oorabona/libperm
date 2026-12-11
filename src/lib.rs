@@ -2,8 +2,16 @@
 
 use std::{ffi::OsString, io, path::Path};
 
+#[cfg(target_os = "linux")]
+mod linux;
+mod linux_model;
 #[cfg(windows)]
 mod windows;
+
+pub use linux_model::{
+    LinuxAcl, LinuxAclState, LinuxInspection, LinuxNfsV4Ace, LinuxPosixAcl, LinuxPosixEntry,
+    LinuxPosixQualifier,
+};
 
 /// How to handle a symbolic link in the final component of the path.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -21,20 +29,29 @@ pub enum LinkMode {
 ///
 /// The Windows backend reads the available owner and discretionary access
 /// control list (DACL). A volume without persistent ACLs is reported using
-/// [`WindowsDacl::Unavailable`]. Inspection does not read file contents or
-/// audit policy, change permissions, or calculate effective access.
+/// [`WindowsDacl::Unavailable`]. On Linux, permission metadata includes
+/// numeric ownership, mode and the POSIX or NFSv4 ACL exposed by the filesystem.
+/// The Linux backend uses procfs at `/proc/self/fd` to read attributes of the
+/// same object throughout the inspection.
+///
+/// Inspection does not read file contents or audit policy, change permissions,
+/// or calculate effective access.
 ///
 /// # Errors
 ///
-/// Windows returns errors such as `NotFound` or `PermissionDenied` from the
-/// operating system. On platforms without a backend, including Linux and
-/// macOS, this returns `Unsupported` without accessing the path.
+/// Errors such as `NotFound` or `PermissionDenied` are returned by the
+/// operating system. On platforms without a backend, including macOS, this
+/// returns `Unsupported` without accessing the path.
 pub fn inspect(path: impl AsRef<Path>, link_mode: LinkMode) -> io::Result<Inspection> {
     #[cfg(windows)]
     {
         windows::inspect(path.as_ref(), link_mode).map(Inspection::Windows)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::inspect(path.as_ref(), link_mode).map(Inspection::Linux)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = (path, link_mode);
         Err(io::Error::new(
@@ -49,6 +66,7 @@ pub fn inspect(path: impl AsRef<Path>, link_mode: LinkMode) -> io::Result<Inspec
 #[non_exhaustive]
 pub enum Inspection {
     Windows(WindowsInspection),
+    Linux(LinuxInspection),
 }
 
 /// The owner and discretionary access rules returned by Windows.

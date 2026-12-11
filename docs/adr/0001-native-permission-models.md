@@ -7,9 +7,8 @@ Date — 2026-12-11
 ## Context
 
 Libperm is intended to inspect file and directory permissions on Windows,
-Linux, and macOS through one read-only entry point. The first increment
-implements Windows. Linux and macOS currently return
-`std::io::ErrorKind::Unsupported`.
+Linux, and macOS through one read-only entry point. At acceptance, the Windows
+prototype was the first platform backend.
 
 ## Observed behavior
 
