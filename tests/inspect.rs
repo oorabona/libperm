@@ -1,8 +1,13 @@
 #[cfg(not(windows))]
 #[test]
 fn inspection_is_unsupported() {
-    let error = libperm::inspect("unused-path").unwrap_err();
-    assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
+    for mode in [
+        libperm::LinkMode::FollowTarget,
+        libperm::LinkMode::InspectLink,
+    ] {
+        let error = libperm::inspect("unused-path", mode).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
+    }
 }
 
 #[cfg(windows)]
@@ -11,7 +16,10 @@ mod windows {
         ffi::{OsStr, c_void},
         fs,
         io::{self, ErrorKind},
-        os::windows::ffi::OsStrExt,
+        os::windows::{
+            ffi::OsStrExt,
+            fs::{symlink_dir, symlink_file},
+        },
         path::{Path, PathBuf},
         ptr::{null, null_mut},
         slice,
@@ -20,7 +28,7 @@ mod windows {
     };
 
     use libperm::{
-        Inspection, WindowsAce, WindowsAceKind, WindowsDacl, WindowsInspection, inspect,
+        Inspection, LinkMode, WindowsAce, WindowsAceKind, WindowsDacl, WindowsInspection, inspect,
     };
     use windows_sys::Win32::{
         Foundation::{ERROR_SUCCESS, LocalFree},
@@ -30,8 +38,10 @@ mod windows {
                 ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
                 SDDL_REVISION_1, SE_FILE_OBJECT, SetNamedSecurityInfoW,
             },
-            DACL_SECURITY_INFORMATION, GetFileSecurityW, GetSecurityDescriptorOwner,
-            OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, SetFileSecurityW,
+            DACL_SECURITY_INFORMATION, GetFileSecurityW, GetSecurityDescriptorDacl,
+            GetSecurityDescriptorOwner, OWNER_SECURITY_INFORMATION,
+            PROTECTED_DACL_SECURITY_INFORMATION, SetFileSecurityW,
+            UNPROTECTED_DACL_SECURITY_INFORMATION,
         },
     };
 
@@ -41,10 +51,14 @@ mod windows {
 
     impl Fixture {
         fn new() -> io::Result<Self> {
+            Self::in_directory(&std::env::temp_dir())
+        }
+
+        fn in_directory(parent: &Path) -> io::Result<Self> {
             static NEXT_FIXTURE: AtomicU64 = AtomicU64::new(0);
             let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
             let sequence = NEXT_FIXTURE.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!(
+            let path = parent.join(format!(
                 "libperm-{}-{}-{sequence}",
                 std::process::id(),
                 stamp.as_nanos()
@@ -87,32 +101,42 @@ mod windows {
     }
 
     fn set_dacl(path: &Path, sddl: &str) -> io::Result<()> {
+        set_dacl_with_control(path, sddl, PROTECTED_DACL_SECURITY_INFORMATION)
+    }
+
+    fn set_dacl_with_control(path: &Path, sddl: &str, control: u32) -> io::Result<()> {
         let path = wide(path.as_os_str());
+        let descriptor = parse_descriptor(sddl)?;
+        // SAFETY: the path names a test fixture and both inputs are live.
+        if unsafe {
+            SetFileSecurityW(
+                path.as_ptr(),
+                DACL_SECURITY_INFORMATION | control,
+                descriptor.0,
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    fn parse_descriptor(sddl: &str) -> io::Result<LocalMemory> {
         let sddl = wide(OsStr::new(sddl));
         let mut descriptor = null_mut();
-        // SAFETY: both UTF-16 inputs are nul-terminated, and Win32 owns the
-        // descriptor until it is transferred to LocalMemory on success.
-        unsafe {
-            if ConvertStringSecurityDescriptorToSecurityDescriptorW(
+        // SAFETY: the UTF-16 input is nul-terminated and the output is writable.
+        if unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
                 sddl.as_ptr(),
                 SDDL_REVISION_1,
                 &mut descriptor,
                 null_mut(),
-            ) == 0
-            {
-                return Err(io::Error::last_os_error());
-            }
-            let descriptor = LocalMemory(descriptor);
-            if SetFileSecurityW(
-                path.as_ptr(),
-                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-                descriptor.0,
-            ) == 0
-            {
-                return Err(io::Error::last_os_error());
-            }
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
         }
-        Ok(())
+        Ok(LocalMemory(descriptor))
     }
 
     fn native_descriptor(path: &Path) -> io::Result<Vec<u32>> {
@@ -166,7 +190,11 @@ mod windows {
     }
 
     fn inspect_windows(path: &Path) -> io::Result<WindowsInspection> {
-        match inspect(path)? {
+        inspect_windows_with_mode(path, LinkMode::FollowTarget)
+    }
+
+    fn inspect_windows_with_mode(path: &Path, mode: LinkMode) -> io::Result<WindowsInspection> {
+        match inspect(path, mode)? {
             Inspection::Windows(value) => Ok(value),
             other => panic!("expected Windows permissions, got {other:?}"),
         }
@@ -194,7 +222,7 @@ mod windows {
             ErrorKind::PermissionDenied
         );
         let inspected = inspect_windows(&path).expect("inspect file with metadata-only access");
-        assert_eq!(inspected.owner.sid, native_owner(&before)?);
+        assert_eq!(inspected.owner.unwrap().sid, native_owner(&before)?);
         assert_eq!(
             native_descriptor(&path).expect("snapshot fixture after inspection"),
             before
@@ -223,13 +251,45 @@ mod windows {
     #[test]
     fn reports_rules_inherited_from_a_directory() -> io::Result<()> {
         let fixture = Fixture::new()?;
-        set_dacl(
-            &fixture.0,
-            &format!("D:P(A;OICI;FA;;;OW)(A;OICI;0x00000001;;;{UNMAPPED})"),
-        )?;
-        let parent = inspect_windows(&fixture.0)?;
         let path = fixture.file("héritage.txt")?;
+        let descriptor = parse_descriptor(&format!(
+            "D:P(A;OICI;FA;;;OW)(A;OICI;0x00000001;;;{UNMAPPED})"
+        ))?;
+        let parent_path = wide(fixture.0.as_os_str());
+        let mut dacl = null_mut();
+        let mut present = 0;
+        let mut defaulted = 0;
+        // SAFETY: the descriptor and output slots are live.
+        if unsafe {
+            GetSecurityDescriptorDacl(descriptor.0, &mut present, &mut dacl, &mut defaulted)
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        assert_ne!(present, 0);
+        assert!(!dacl.is_null());
+        // SAFETY: the path names the fixture directory and the descriptor
+        // owns the valid DACL. This API propagates ACEs to existing children.
+        let status = unsafe {
+            SetNamedSecurityInfoW(
+                parent_path.as_ptr(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                null_mut(),
+                null_mut(),
+                dacl,
+                null(),
+            )
+        };
+        if status != ERROR_SUCCESS {
+            return Err(io::Error::from_raw_os_error(status as i32));
+        }
+        let parent = inspect_windows(&fixture.0)?;
         let child = inspect_windows(&path)?;
+        assert!(parent.dacl_flags.unwrap().protected);
+        let child_flags = child.dacl_flags.unwrap();
+        assert!(!child_flags.protected);
+        assert!(child_flags.auto_inherited);
         for (dacl, inherited) in [(parent.dacl, false), (child.dacl, true)] {
             let entries = entries(dacl);
             let entry = entries.iter().find(|entry| {
@@ -243,6 +303,33 @@ mod windows {
             assert_eq!(entry.is_inherited(), inherited);
             assert_eq!(entry.flags, if inherited { 0x10 } else { 0x03 });
         }
+        Ok(())
+    }
+
+    #[test]
+    fn reports_dacl_protection_even_without_inherited_entries() -> io::Result<()> {
+        let fixture = Fixture::new()?;
+        set_dacl(&fixture.0, "D:P(A;;FA;;;OW)")?;
+        let protected = fixture.file("protected.txt")?;
+        let unprotected = fixture.file("unprotected.txt")?;
+        set_dacl(&protected, "D:P(A;;RC;;;OW)")?;
+        set_dacl_with_control(
+            &unprotected,
+            "D:AI(A;;RC;;;OW)",
+            UNPROTECTED_DACL_SECURITY_INFORMATION,
+        )?;
+
+        let protected = inspect_windows(&protected)?;
+        let unprotected = inspect_windows(&unprotected)?;
+        let protected_entries = entries(protected.dacl);
+        assert_eq!(protected_entries.len(), 1);
+        assert!(!protected_entries[0].is_inherited());
+        assert_eq!(protected_entries, entries(unprotected.dacl));
+        let protected_flags = protected.dacl_flags.unwrap();
+        let unprotected_flags = unprotected.dacl_flags.unwrap();
+        assert!(protected_flags.protected);
+        assert!(!unprotected_flags.protected);
+        assert!(!protected_flags.auto_inherited);
         Ok(())
     }
 
@@ -310,7 +397,7 @@ mod windows {
     fn reports_a_missing_path() -> io::Result<()> {
         let fixture = Fixture::new()?;
         let missing = fixture.0.join("absent-雪.txt");
-        let error = inspect(missing).unwrap_err();
+        let error = inspect(missing, LinkMode::FollowTarget).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::NotFound);
         assert_eq!(error.raw_os_error(), Some(2));
         Ok(())
@@ -321,7 +408,7 @@ mod windows {
         let fixture = Fixture::new()?;
         let path = fixture.file("denied-descriptor.txt")?;
         set_dacl(&path, "D:P(D;;RC;;;OW)")?;
-        let error = inspect(path).unwrap_err();
+        let error = inspect(path, LinkMode::FollowTarget).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::PermissionDenied);
         assert_eq!(error.raw_os_error(), Some(5));
         Ok(())
@@ -332,8 +419,86 @@ mod windows {
         let fixture = Fixture::new()?;
         let mut path = fixture.file("visible-prefix.txt")?.into_os_string();
         path.push("\0ignored-suffix");
-        let error = inspect(Path::new(&path)).unwrap_err();
+        let error = inspect(Path::new(&path), LinkMode::FollowTarget).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::InvalidInput);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires permission to create symbolic links on Windows"]
+    fn follows_or_inspects_only_the_final_link() -> io::Result<()> {
+        let fixture = Fixture::new()?;
+        let target_file = fixture.file("target-file.txt")?;
+        let target_directory = fixture.0.join("target-directory");
+        fs::create_dir(&target_directory)?;
+        let nested = target_directory.join("child.txt");
+        fs::File::create_new(&nested)?;
+
+        let file_link = fixture.0.join("file-link");
+        let directory_link = fixture.0.join("directory-link");
+        let dangling_link = fixture.0.join("dangling-link");
+        symlink_file(&target_file, &file_link)?;
+        symlink_dir(&target_directory, &directory_link)?;
+        symlink_file(fixture.0.join("missing-target"), &dangling_link)?;
+
+        let target_acl = format!("D:P(A;;FA;;;OW)(A;;0x00000001;;;{UNMAPPED})");
+        let link_acl = format!("D:P(A;;FA;;;OW)(A;;0x00000002;;;{UNMAPPED})");
+        for path in [&target_file, &target_directory, &nested] {
+            set_dacl(path, &target_acl)?;
+        }
+        for path in [&file_link, &directory_link, &dangling_link] {
+            set_dacl(path, &link_acl)?;
+        }
+
+        for path in [&file_link, &directory_link] {
+            assert_marker(path, LinkMode::FollowTarget, 0x00000001)?;
+            assert_marker(path, LinkMode::InspectLink, 0x00000002)?;
+        }
+        assert_marker(
+            &directory_link.join("child.txt"),
+            LinkMode::InspectLink,
+            0x00000001,
+        )?;
+        assert_marker(&dangling_link, LinkMode::InspectLink, 0x00000002)?;
+        let error = inspect(&dangling_link, LinkMode::FollowTarget).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::NotFound);
+
+        set_dacl(&target_file, "D:P(D;;RC;;;OW)")?;
+        assert_eq!(
+            inspect(&file_link, LinkMode::FollowTarget)
+                .unwrap_err()
+                .kind(),
+            ErrorKind::PermissionDenied
+        );
+        assert_marker(&file_link, LinkMode::InspectLink, 0x00000002)?;
+        Ok(())
+    }
+
+    fn assert_marker(path: &Path, mode: LinkMode, expected_mask: u32) -> io::Result<()> {
+        let entries = entries(inspect_windows_with_mode(path, mode)?.dacl);
+        let markers: Vec<_> = entries
+            .iter()
+            .filter_map(|entry| match &entry.kind {
+                WindowsAceKind::Allow { mask, trustee } if trustee.sid == UNMAPPED => Some(*mask),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(markers, [expected_mask], "{path:?} in {mode:?} mode");
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "set LIBPERM_TEST_NO_ACL_ROOT to a writable Windows volume without persistent ACLs"]
+    fn reports_unavailable_dacl_on_a_volume_without_persistent_acls() -> io::Result<()> {
+        let root = std::env::var_os("LIBPERM_TEST_NO_ACL_ROOT")
+            .expect("provide a writable directory on a volume without persistent ACLs");
+        let fixture = Fixture::in_directory(Path::new(&root))?;
+        let path = fixture.file("no-persistent-acl.txt")?;
+        let inspected = inspect_windows(&path)?;
+        let descriptor = native_descriptor(&path)?;
+        assert_eq!(inspected.owner.unwrap().sid, native_owner(&descriptor)?);
+        assert_eq!(inspected.dacl, WindowsDacl::Unavailable);
+        assert_eq!(inspected.dacl_flags, None);
         Ok(())
     }
 }

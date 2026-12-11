@@ -5,25 +5,38 @@ use std::{ffi::OsString, io, path::Path};
 #[cfg(windows)]
 mod windows;
 
+/// How to handle a symbolic link in the final component of the path.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LinkMode {
+    /// Inspect the target. A dangling link returns `NotFound`.
+    FollowTarget,
+    /// Inspect the link itself, even when its target is missing.
+    InspectLink,
+}
+
 /// Inspect the native permission metadata of a file or directory.
 ///
-/// The Windows backend reads the owner and discretionary access control list
-/// (DACL) using the file security API. It does not read file contents or audit
-/// policy, change permissions, or calculate effective access.
+/// The link mode applies to the final component. Earlier components use normal
+/// platform path resolution.
+///
+/// The Windows backend reads the available owner and discretionary access
+/// control list (DACL). A volume without persistent ACLs is reported using
+/// [`WindowsDacl::Unavailable`]. Inspection does not read file contents or
+/// audit policy, change permissions, or calculate effective access.
 ///
 /// # Errors
 ///
 /// Windows returns errors such as `NotFound` or `PermissionDenied` from the
 /// operating system. On platforms without a backend, including Linux and
 /// macOS, this returns `Unsupported` without accessing the path.
-pub fn inspect(path: impl AsRef<Path>) -> io::Result<Inspection> {
+pub fn inspect(path: impl AsRef<Path>, link_mode: LinkMode) -> io::Result<Inspection> {
     #[cfg(windows)]
     {
-        windows::inspect(path.as_ref()).map(Inspection::Windows)
+        windows::inspect(path.as_ref(), link_mode).map(Inspection::Windows)
     }
     #[cfg(not(windows))]
     {
-        let _ = path;
+        let _ = (path, link_mode);
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "permission inspection is unavailable on this platform",
@@ -40,9 +53,23 @@ pub enum Inspection {
 
 /// The owner and discretionary access rules returned by Windows.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub struct WindowsInspection {
-    pub owner: WindowsIdentity,
+    /// The owner identity reported by Windows, when available.
+    pub owner: Option<WindowsIdentity>,
     pub dacl: WindowsDacl,
+    /// Descriptor-level DACL flags. These are unavailable on volumes without persistent ACLs.
+    pub dacl_flags: Option<WindowsDaclFlags>,
+}
+
+/// Windows descriptor-level flags for the DACL.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub struct WindowsDaclFlags {
+    /// The DACL is protected from inheritance (`SE_DACL_PROTECTED`).
+    pub protected: bool,
+    /// Windows marks the DACL as auto-inherited (`SE_DACL_AUTO_INHERITED`).
+    pub auto_inherited: bool,
 }
 
 /// A Windows security identifier and its account name, if Windows could resolve it.
@@ -62,7 +89,10 @@ pub struct WindowsAccount {
 
 /// The descriptor's DACL state.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum WindowsDacl {
+    /// The volume cannot supply a persistent Windows DACL.
+    Unavailable,
     /// The descriptor has no DACL field.
     Absent,
     /// The descriptor has a DACL field with a null ACL.

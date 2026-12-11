@@ -2,29 +2,173 @@ use std::{
     collections::HashMap,
     ffi::{OsString, c_void},
     io,
-    os::windows::ffi::{OsStrExt, OsStringExt},
+    os::windows::{
+        ffi::{OsStrExt, OsStringExt},
+        io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    },
     path::Path,
-    ptr::null_mut,
+    ptr::{null, null_mut},
     slice,
 };
 
-use windows_sys::Win32::{
-    Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, GetLastError, LocalFree},
-    Globalization::lstrlenW,
-    Security::{
-        ACE_HEADER, ACL,
-        Authorization::{ConvertSidToStringSidW, GetNamedSecurityInfoW, SE_FILE_OBJECT},
-        DACL_SECURITY_INFORMATION, GetAce, GetSecurityDescriptorDacl, IsValidAcl, IsValidSid,
-        LookupAccountSidW, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
+use windows_sys::{
+    Wdk::{
+        Foundation::OBJECT_ATTRIBUTES,
+        Storage::FileSystem::{
+            FILE_OPEN_REPARSE_POINT, NtOpenFile, NtQuerySecurityObject,
+            RtlDosPathNameToNtPathName_U_WithStatus,
+        },
     },
-    System::SystemServices::{ACCESS_ALLOWED_ACE_TYPE, ACCESS_DENIED_ACE_TYPE},
+    Win32::{
+        Foundation::{
+            ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED, GetLastError,
+            LocalFree, NTSTATUS, OBJ_CASE_INSENSITIVE, RtlNtStatusToDosError,
+            STATUS_BUFFER_TOO_SMALL, UNICODE_STRING,
+        },
+        Globalization::lstrlenW,
+        Security::{
+            ACE_HEADER, ACL, Authorization::ConvertSidToStringSidW, DACL_SECURITY_INFORMATION,
+            GetAce, GetSecurityDescriptorControl, GetSecurityDescriptorDacl,
+            GetSecurityDescriptorOwner, IsValidAcl, IsValidSid, LookupAccountSidW,
+            OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SE_DACL_AUTO_INHERITED,
+            SE_DACL_PROTECTED,
+        },
+        Storage::FileSystem::{
+            FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_DISK, GetFileType,
+            GetVolumeInformationByHandleW, READ_CONTROL,
+        },
+        System::{
+            IO::IO_STATUS_BLOCK,
+            SystemServices::{
+                ACCESS_ALLOWED_ACE_TYPE, ACCESS_DENIED_ACE_TYPE, FILE_PERSISTENT_ACLS,
+            },
+            WindowsProgramming::RtlFreeUnicodeString,
+        },
+    },
 };
 
 use crate::{
-    WindowsAccount, WindowsAce, WindowsAceKind, WindowsDacl, WindowsIdentity, WindowsInspection,
+    LinkMode, WindowsAccount, WindowsAce, WindowsAceKind, WindowsDacl, WindowsDaclFlags,
+    WindowsIdentity, WindowsInspection,
 };
 
-pub(super) fn inspect(path: &Path) -> io::Result<WindowsInspection> {
+pub(super) fn inspect(path: &Path, link_mode: LinkMode) -> io::Result<WindowsInspection> {
+    let file = open_for_security(path, link_mode)?;
+    let handle = file.as_raw_handle();
+    // SAFETY: this is a live handle owned by file.
+    if unsafe { GetFileType(handle) } != FILE_TYPE_DISK {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "permission inspection requires a file or directory",
+        ));
+    }
+
+    let mut volume_flags = 0;
+    // SAFETY: the handle identifies the same object as the descriptor query
+    // below. The only requested output is the writable flag slot.
+    if unsafe {
+        GetVolumeInformationByHandleW(
+            handle,
+            null_mut(),
+            0,
+            null_mut(),
+            null_mut(),
+            &mut volume_flags,
+            null_mut(),
+            0,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let persistent_acls = volume_flags & FILE_PERSISTENT_ACLS != 0;
+    let requested = if persistent_acls {
+        OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION
+    } else {
+        OWNER_SECURITY_INFORMATION
+    };
+    let mut buffer = match query_descriptor(&file, requested) {
+        Ok(buffer) => buffer,
+        Err(error)
+            if !persistent_acls
+                && matches!(
+                    error.raw_os_error().map(|code| code as u32),
+                    Some(ERROR_INVALID_FUNCTION | ERROR_NOT_SUPPORTED)
+                ) =>
+        {
+            return Ok(WindowsInspection {
+                owner: None,
+                dacl: WindowsDacl::Unavailable,
+                dacl_flags: None,
+            });
+        }
+        Err(error) => return Err(error),
+    };
+    let descriptor = buffer.as_mut_ptr().cast();
+    let mut owner = null_mut();
+    let mut defaulted = 0;
+    // SAFETY: the buffer contains a live descriptor and the slots are writable.
+    if unsafe { GetSecurityDescriptorOwner(descriptor, &mut owner, &mut defaulted) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+
+    let mut accounts = HashMap::new();
+    let owner = if owner.is_null() {
+        None
+    } else {
+        // SAFETY: the owner SID lies in the live descriptor.
+        Some(unsafe { identity(owner, &mut accounts) }?)
+    };
+    let (dacl, dacl_flags) = if persistent_acls {
+        // SAFETY: both queries read the same live security descriptor.
+        unsafe {
+            (
+                read_dacl(descriptor, &mut accounts)?,
+                Some(read_dacl_flags(descriptor)?),
+            )
+        }
+    } else {
+        (WindowsDacl::Unavailable, None)
+    };
+    Ok(WindowsInspection {
+        owner,
+        dacl,
+        dacl_flags,
+    })
+}
+
+// Query the stored descriptor directly to preserve native DACL and ACE flags.
+fn query_descriptor(file: &OwnedHandle, requested: u32) -> io::Result<Vec<u32>> {
+    let handle = file.as_raw_handle();
+    let mut required = 0;
+    // SAFETY: this size query supplies a live handle and a writable length slot.
+    let status = unsafe { NtQuerySecurityObject(handle, requested, null_mut(), 0, &mut required) };
+    if status != STATUS_BUFFER_TOO_SMALL {
+        check_status(status)?;
+    }
+    if required == 0 {
+        return Err(invalid_data(
+            "Windows did not return a security descriptor size",
+        ));
+    }
+    let mut buffer = vec![0u32; (required as usize).div_ceil(4)];
+    let mut written = 0;
+    // SAFETY: the aligned buffer has at least required bytes. Windows fills
+    // it with a self-relative security descriptor on success.
+    let status = unsafe {
+        NtQuerySecurityObject(
+            handle,
+            requested,
+            buffer.as_mut_ptr().cast(),
+            required,
+            &mut written,
+        )
+    };
+    check_status(status)?;
+    Ok(buffer)
+}
+
+fn open_for_security(path: &Path, link_mode: LinkMode) -> io::Result<OwnedHandle> {
     let mut path: Vec<u16> = path.as_os_str().encode_wide().collect();
     if path.is_empty() || path.contains(&0) {
         return Err(io::Error::new(
@@ -33,37 +177,76 @@ pub(super) fn inspect(path: &Path) -> io::Result<WindowsInspection> {
         ));
     }
     path.push(0);
-
-    let mut owner = null_mut();
-    let mut descriptor = null_mut();
-    // SAFETY: path is nul-terminated and both output slots are writable.
-    // Windows returns the owner pointer into the allocated descriptor.
+    let mut name = UNICODE_STRING::default();
+    // SAFETY: path is NUL-terminated and name is a writable output slot.
     let status = unsafe {
-        GetNamedSecurityInfoW(
-            path.as_ptr(),
-            SE_FILE_OBJECT,
-            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
-            &mut owner,
-            null_mut(),
-            null_mut(),
-            null_mut(),
-            &mut descriptor,
+        RtlDosPathNameToNtPathName_U_WithStatus(path.as_ptr(), &mut name, null_mut(), null())
+    };
+    check_status(status)?;
+    let mut name = NtPath(name);
+    let attributes = OBJECT_ATTRIBUTES {
+        Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
+        RootDirectory: null_mut(),
+        ObjectName: &mut name.0,
+        Attributes: OBJ_CASE_INSENSITIVE,
+        SecurityDescriptor: null_mut(),
+        SecurityQualityOfService: null_mut(),
+    };
+    let options = match link_mode {
+        LinkMode::FollowTarget => 0,
+        LinkMode::InspectLink => FILE_OPEN_REPARSE_POINT,
+    };
+    let mut handle = null_mut();
+    let mut io_status = IO_STATUS_BLOCK::default();
+    // NtOpenFile requests exactly READ_CONTROL, including for files for which
+    // CreateFileW's additional access requirements would reject inspection.
+    // SAFETY: the NT path and attributes are live, and the outputs are writable.
+    let status = unsafe {
+        NtOpenFile(
+            &mut handle,
+            READ_CONTROL,
+            &attributes,
+            &mut io_status,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            options,
         )
     };
-    if status != ERROR_SUCCESS {
-        return Err(io::Error::from_raw_os_error(status as i32));
-    }
-    let descriptor = LocalAllocation(descriptor);
-    if descriptor.0.is_null() || owner.is_null() {
-        return Err(invalid_data("Windows did not return a file owner"));
-    }
+    check_status(status)?;
+    // SAFETY: a successful NtOpenFile returns a handle owned by the caller.
+    Ok(unsafe { OwnedHandle::from_raw_handle(handle) })
+}
 
-    let mut accounts = HashMap::new();
-    // SAFETY: the owner SID came from Windows and lies in the live descriptor.
-    let owner = unsafe { identity(owner, &mut accounts) }?;
-    // SAFETY: this is the live security descriptor returned for the file.
-    let dacl = unsafe { read_dacl(descriptor.0, &mut accounts) }?;
-    Ok(WindowsInspection { owner, dacl })
+struct NtPath(UNICODE_STRING);
+
+impl Drop for NtPath {
+    fn drop(&mut self) {
+        // SAFETY: the path string was allocated by the NT path conversion.
+        unsafe { RtlFreeUnicodeString(&mut self.0) };
+    }
+}
+
+fn check_status(status: NTSTATUS) -> io::Result<()> {
+    if status < 0 {
+        // SAFETY: the error is an NTSTATUS returned by an operating system call.
+        return Err(io::Error::from_raw_os_error(
+            unsafe { RtlNtStatusToDosError(status) } as i32,
+        ));
+    }
+    Ok(())
+}
+
+// The descriptor must be a live Win32 security descriptor.
+unsafe fn read_dacl_flags(descriptor: PSECURITY_DESCRIPTOR) -> io::Result<WindowsDaclFlags> {
+    let mut flags = 0;
+    let mut revision = 0;
+    // SAFETY: the descriptor is live and both output slots are writable.
+    if unsafe { GetSecurityDescriptorControl(descriptor, &mut flags, &mut revision) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(WindowsDaclFlags {
+        protected: flags & SE_DACL_PROTECTED != 0,
+        auto_inherited: flags & SE_DACL_AUTO_INHERITED != 0,
+    })
 }
 
 struct LocalAllocation(*mut c_void);
