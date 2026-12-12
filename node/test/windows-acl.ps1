@@ -1,11 +1,12 @@
 param(
     [Parameter(Mandatory)][string]$Root,
     [Parameter(Mandatory)][string]$Path,
-    [Parameter(Mandatory)][ValidateSet('Set', 'Read', 'Restore')][string]$Operation,
+    [Parameter(Mandatory)][ValidateSet('Set', 'Read', 'Snapshot')][string]$Operation,
     [string]$Sddl
 )
 
 $ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 $rootPath = [IO.Path]::GetFullPath($Root)
 $fixture = [IO.Path]::GetFullPath($Path)
 if (!$fixture.StartsWith($rootPath + '\', [StringComparison]::OrdinalIgnoreCase)) {
@@ -13,14 +14,6 @@ if (!$fixture.StartsWith($rootPath + '\', [StringComparison]::OrdinalIgnoreCase)
 }
 if ((Get-Item -LiteralPath $fixture -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
     throw 'The ACL helper only accepts ordinary fixture objects'
-}
-
-if ($Operation -eq 'Restore') {
-    $account = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-    $trustee = '*' + $account + ':F'
-    icacls $fixture /grant:r $trustee | Out-Null
-    if ($LASTEXITCODE) { throw 'Failed to restore access to the test fixture' }
-    return
 }
 
 Add-Type -TypeDefinition @'
@@ -70,25 +63,38 @@ if ($Operation -eq 'Set') {
     return
 }
 
-$descriptor = [Security.AccessControl.RawSecurityDescriptor]::new([TestAcl]::Read($fixture), 0)
+$bytes = [TestAcl]::Read($fixture)
+$descriptor = [Security.AccessControl.RawSecurityDescriptor]::new($bytes, 0)
+if ($Operation -eq 'Snapshot') {
+    $descriptor.GetSddlForm([Security.AccessControl.AccessControlSections]::Access)
+    return
+}
+
+function ResolveAccount([Security.Principal.SecurityIdentifier]$Identity) {
+    try { $Identity.Translate([Security.Principal.NTAccount]).Value }
+    catch [Security.Principal.IdentityNotMappedException] { $null }
+}
+
 $entries = if ($null -ne $descriptor.DiscretionaryAcl) {
-    @($descriptor.DiscretionaryAcl | ForEach-Object {
-        $bytes = [byte[]]::new($_.BinaryLength)
-        $_.GetBinaryForm($bytes, 0)
-        $account = $null
-        try { $account = $_.SecurityIdentifier.Translate([Security.Principal.NTAccount]).Value }
-        catch [Security.Principal.IdentityNotMappedException] { }
+    # OffsetDacl is the last 32-bit offset in a self-relative security descriptor.
+    # The ACL header is eight bytes; each ACE header starts with type, flags and size.
+    $offset = [BitConverter]::ToUInt32($bytes, 16) + 8
+    foreach ($entry in $descriptor.DiscretionaryAcl) {
+        $size = [BitConverter]::ToUInt16($bytes, $offset + 2)
         [ordered]@{
-            flags = [int]$_.AceFlags
-            sid = $_.SecurityIdentifier.Value
-            account = $account
-            payload = [Convert]::ToBase64String($bytes, 4, $bytes.Length - 4)
+            flags = [int]$entry.AceFlags
+            sid = $entry.SecurityIdentifier.Value
+            account = ResolveAccount $entry.SecurityIdentifier
+            payload = [Convert]::ToBase64String($bytes, $offset + 4, $size - 4)
         }
-    })
+        $offset += $size
+    }
 } else { $null }
 $result = [ordered]@{
     owner = $descriptor.Owner.Value
+    ownerAccount = ResolveAccount $descriptor.Owner
     protected = [bool]($descriptor.ControlFlags -band [Security.AccessControl.ControlFlags]::DiscretionaryAclProtected)
+    autoInherited = [bool]($descriptor.ControlFlags -band [Security.AccessControl.ControlFlags]::DiscretionaryAclAutoInherited)
     entries = @($entries)
 }
 ConvertTo-Json -InputObject $result -Depth 4 -Compress

@@ -7,17 +7,21 @@ export const platforms = { win32: 'windows', linux: 'linux', darwin: 'macos' } a
 
 export async function fixture(run: (root: string) => Promise<void>): Promise<void> {
   const root = mkdtempSync(join(tmpdir(), 'libperm-node-'));
+  await withCleanup(() => run(root), () => rmSync(root, { recursive: true, force: true }), root);
+}
+
+export async function withCleanup(run: () => Promise<void>, cleanup: () => void, path: string): Promise<void> {
   try {
-    await run(root);
+    await run();
   } catch (error) {
     try {
-      rmSync(root, { recursive: true, force: true });
-    } catch (cleanup) {
-      throw new AggregateError([error, cleanup], `Test and cleanup failed for ${root}`, { cause: error });
+      cleanup();
+    } catch (cleanupError) {
+      throw new AggregateError([error, cleanupError], `Test and cleanup failed for ${path}`, { cause: error });
     }
     throw error;
   }
-  rmSync(root, { recursive: true, force: true });
+  cleanup();
 }
 
 export function withCode(code: string): (error: unknown) => true {
