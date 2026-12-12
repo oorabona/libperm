@@ -39,8 +39,9 @@ temporary exFAT image on macOS.
 
 ## Node.js
 
-Build the private package with Node.js 24 or newer, the pnpm version pinned in
-`node/package.json`, and the Rust toolchain for your platform.
+Build the private package with Node.js 24.12 or newer, the pnpm version pinned
+in `node/package.json`, and the Rust toolchain for your platform. The compiled
+addon can be loaded on Node.js 24 or newer.
 
 ```sh
 cd node
