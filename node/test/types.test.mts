@@ -1,0 +1,14 @@
+import type { FilePermission, Inspection } from '@oorabona/libperm';
+import type libperm from '@oorabona/libperm';
+
+// Compile-time assertions on the same declarations imported by the example.
+type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false;
+type Assert<T extends true> = T;
+type Linux = Extract<Inspection, { platform: 'linux' }>;
+type Nfs = Extract<Linux['acl'], { type: 'nfsV4' }>['value'];
+type NfsAce = Extract<Nfs, { type: 'present' }>['value'][number];
+
+export type ResultIsTyped = Assert<Equal<ReturnType<typeof libperm.inspect>, Promise<Inspection>>>;
+export type ResultIsNotAny = Assert<Equal<0 extends (1 & Awaited<ReturnType<typeof libperm.inspect>>) ? true : false, false>>;
+export type LegacyHasOriginalAccessType = Assert<Equal<FilePermission['access_type'], 'allow' | 'deny'>>;
+export type NfsPrincipalIsBytes = Assert<Equal<NfsAce['principal'], Uint8Array>>;

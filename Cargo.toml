@@ -5,6 +5,10 @@ edition = "2024"
 license = "MIT"
 publish = false
 
+[workspace]
+members = ["node"]
+resolver = "3"
+
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2.191"
 

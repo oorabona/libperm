@@ -87,3 +87,19 @@ jobs:
           LIBPERM_MACOS_NO_ACL_ROOT="$volume" cargo test --locked --test macos_inspect \
             reports_unavailable_acl_and_retains_bsd_metadata -- --ignored --exact
       - run: cargo clippy --locked --all-targets -- -D warnings
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: node/package.json
+      - run: pnpm install --frozen-lockfile
+        working-directory: node
+      - run: pnpm build
+        working-directory: node
+      - run: git diff --exit-code -- Cargo.lock node/pnpm-lock.yaml
+      - run: pnpm typecheck
+        working-directory: node
+      - run: pnpm test
+        working-directory: node
