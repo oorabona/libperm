@@ -1,0 +1,25 @@
+{
+  "name": "@oorabona/libperm",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "engines": { "node": ">=24" },
+  "packageManager": "pnpm@12.24.0",
+  "main": "./index.cjs",
+  "types": "./index.d.cts",
+  "exports": {
+    ".": { "types": "./index.d.cts", "default": "./index.cjs" }
+  },
+  "napi": { "binaryName": "libperm" },
+  "scripts": {
+    "build": "napi build --output-dir native --dts libperm.d.ts --no-const-enum -- --locked",
+    "typecheck": "tsc --noEmit",
+    "test": "node test/run.mts",
+    "example": "node examples/inspect.mts"
+  },
+  "devDependencies": {
+    "@napi-rs/cli": "3.11.1",
+    "@types/node": "24.19.4",
+    "typescript": "7.0.2"
+  }
+}
