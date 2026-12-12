@@ -99,6 +99,8 @@ jobs:
       - run: pnpm build
         working-directory: node
       - run: git diff --exit-code -- Cargo.lock node/pnpm-lock.yaml
+      - run: cargo test --locked -p libperm-node
+      - run: cargo clippy --locked -p libperm-node --all-targets -- -D warnings
       - run: pnpm typecheck
         working-directory: node
       - run: pnpm test
