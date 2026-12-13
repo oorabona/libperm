@@ -6,7 +6,7 @@ use std::{
         ffi::{OsStrExt, OsStringExt},
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
     },
-    path::Path,
+    path::{self, Component, Path, Prefix},
     ptr::{null, null_mut},
     slice,
 };
@@ -21,9 +21,9 @@ use windows_sys::{
     },
     Win32::{
         Foundation::{
-            ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED, GetLastError,
-            LocalFree, NTSTATUS, OBJ_CASE_INSENSITIVE, RtlNtStatusToDosError,
-            STATUS_BUFFER_TOO_SMALL, UNICODE_STRING,
+            ERROR_FILENAME_EXCED_RANGE, ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_FUNCTION,
+            ERROR_NOT_SUPPORTED, GetLastError, LocalFree, NTSTATUS, OBJ_CASE_INSENSITIVE,
+            RtlNtStatusToDosError, STATUS_BUFFER_TOO_SMALL, UNICODE_STRING,
         },
         Globalization::lstrlenW,
         Security::{
@@ -169,21 +169,25 @@ fn query_descriptor(file: &OwnedHandle, requested: u32) -> io::Result<Vec<u32>> 
 }
 
 fn open_for_security(path: &Path, link_mode: LinkMode) -> io::Result<OwnedHandle> {
-    let mut path: Vec<u16> = path.as_os_str().encode_wide().collect();
-    if path.is_empty() || path.contains(&0) {
+    let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    if wide.is_empty() || wide.contains(&0) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "permission inspection requires a nonempty path without NUL characters",
         ));
     }
-    path.push(0);
-    let mut name = UNICODE_STRING::default();
-    // SAFETY: path is NUL-terminated and name is a writable output slot.
-    let status = unsafe {
-        RtlDosPathNameToNtPathName_U_WithStatus(path.as_ptr(), &mut name, null_mut(), null())
+    wide.push(0);
+    let mut name = match dos_to_nt_path(&wide) {
+        // The DOS-to-NT conversion can enforce MAX_PATH depending on the host
+        // process. Resolve the Windows spelling before applying a verbatim
+        // prefix, without opening or resolving the final link.
+        Err(error) if error.raw_os_error() == Some(ERROR_FILENAME_EXCED_RANGE as i32) => {
+            let absolute = path::absolute(path)?;
+            let extended = extended_dos_path(&absolute).ok_or(error)?;
+            dos_to_nt_path(&extended)?
+        }
+        result => result?,
     };
-    check_status(status)?;
-    let mut name = NtPath(name);
     let attributes = OBJECT_ATTRIBUTES {
         Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
         RootDirectory: null_mut(),
@@ -214,6 +218,35 @@ fn open_for_security(path: &Path, link_mode: LinkMode) -> io::Result<OwnedHandle
     check_status(status)?;
     // SAFETY: a successful NtOpenFile returns a handle owned by the caller.
     Ok(unsafe { OwnedHandle::from_raw_handle(handle) })
+}
+
+fn extended_dos_path(absolute: &Path) -> Option<Vec<u16>> {
+    let Some(Component::Prefix(value)) = absolute.components().next() else {
+        return None;
+    };
+    let (prefix, skip) = match value.kind() {
+        Prefix::Disk(_) => (r"\\?\", 0),
+        Prefix::UNC(_, _) => (r"\\?\UNC\", 2),
+        _ => return None,
+    };
+    Some(
+        prefix
+            .encode_utf16()
+            .chain(absolute.as_os_str().encode_wide().skip(skip))
+            .chain([0])
+            .collect(),
+    )
+}
+
+fn dos_to_nt_path(wide: &[u16]) -> io::Result<NtPath> {
+    let mut name = UNICODE_STRING::default();
+    // SAFETY: callers supply an initialized NUL-terminated string. `name` is
+    // a writable output slot and is freed by NtPath after a successful call.
+    let status = unsafe {
+        RtlDosPathNameToNtPathName_U_WithStatus(wide.as_ptr(), &mut name, null_mut(), null())
+    };
+    check_status(status)?;
+    Ok(NtPath(name))
 }
 
 struct NtPath(UNICODE_STRING);
@@ -430,4 +463,25 @@ fn account_component(buffer: &[u16]) -> OsString {
 
 fn invalid_data(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extended_dos_paths_keep_drive_and_unc_spelling() {
+        for (original, extended) in [
+            (r"C:\fixtures\réglages", r"\\?\C:\fixtures\réglages"),
+            (r"\\server\share\réglages", r"\\?\UNC\server\share\réglages"),
+        ] {
+            assert_eq!(
+                extended_dos_path(Path::new(original)).unwrap(),
+                extended.encode_utf16().chain([0]).collect::<Vec<_>>()
+            );
+        }
+        for original in [r"\\.\C:\fixtures", r"\\?\C:\fixtures", r"\fixtures"] {
+            assert_eq!(extended_dos_path(Path::new(original)), None);
+        }
+    }
 }

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { mkdirSync, rmdirSync, symlinkSync } from 'node:fs';
-import { join } from 'node:path';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdirSync, renameSync, rmdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { join, relative, toNamespacedPath } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import libperm from '@oorabona/libperm';
@@ -113,6 +113,64 @@ test('inspect keeps unresolved SIDs', () => fixture(async (root) => {
       flags: 0, kind: { type: 'allow', mask: 129, trustee: { sid: unresolved, account: null } },
     }]);
   });
+}));
+
+test('ordinary long paths select the same file as an explicit extended-length path', () => fixture(async (root) => {
+  const directory = join(root, 'a'.repeat(145), 'b'.repeat(130));
+  mkdirSync(directory, { recursive: true });
+  const file = join(directory, 'réglages.txt');
+  writeFileSync(file, 'fixture');
+  const expected = await libperm.inspect(toNamespacedPath(file), 'followTarget');
+  assert.ok(expected.platform === 'windows' && expected.dacl.type === 'entries');
+
+  const path = relative(root, file);
+  assert.ok(path.length > 260);
+  const facade = new URL('../index.cjs', import.meta.url).href;
+  const run = spawnSync(process.execPath, ['--input-type=module', '--eval', `
+    const { default: api } = await import(process.argv[1]);
+    const result = await api.inspect(process.argv[2], 'followTarget');
+    process.stdout.write(JSON.stringify(result));
+  `, facade, path], { cwd: root, encoding: 'utf8' });
+  assert.ifError(run.error);
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(run.stdout, JSON.stringify(expected));
+  assert.deepEqual(await libperm.inspect(file, 'followTarget'), expected);
+
+  if (process.env.LIBPERM_WINDOWS_LOOPBACK_SHARE === '1') {
+    assert.match(file, /^[a-z]:\\/i);
+    // Use the runner's existing SMB share for the drive containing the fixture.
+    const unc = `\\\\localhost\\${file[0]}$${file.slice(2)}`;
+    const short = join(root, 'short.txt');
+    const marker = 'S-1-5-21-999999999-999999999-999999999-4242424';
+    // Apply and restore the fixture DACL at a path the PowerShell helper can open.
+    renameSync(file, short);
+    await withTemporaryDacl(root, short, `D:P(A;;0x81;;;${marker})(A;;FA;;;${sid})`, async () => {
+      renameSync(short, file);
+      await withCleanup(async () => {
+        const remote = await libperm.inspect(toNamespacedPath(unc), 'followTarget');
+        assert.ok(remote.platform === 'windows' && remote.dacl.type === 'entries');
+        assert.ok(remote.dacl.value.some(({ kind }) =>
+          kind.type === 'allow' && kind.mask === 129 && kind.trustee.sid === marker));
+        assert.deepEqual(await libperm.inspect(unc, 'followTarget'), remote);
+      }, () => renameSync(file, short), file);
+    });
+  }
+
+  const target = join(root, 'target');
+  const link = join(directory, 'junction');
+  mkdirSync(target);
+  symlinkSync(target, link, 'junction');
+  await withCleanup(async () => {
+    assert.deepEqual(await libperm.inspect(link, 'followTarget'), await libperm.inspect(target, 'followTarget'));
+    rmdirSync(target);
+    const junction = await libperm.inspect(link, 'inspectLink');
+    assert.ok(junction.platform === 'windows' && junction.dacl.type === 'entries');
+    await assert.rejects(libperm.inspect(link, 'followTarget'), (error) => {
+      assert.ok(error instanceof Error && 'kind' in error);
+      assert.equal(error.kind, 'NotFound');
+      return true;
+    });
+  }, () => rmdirSync(link), link);
 }));
 
 test('link mode selects the junction or its target', () => fixture(async (root) => {

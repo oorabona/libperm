@@ -169,6 +169,8 @@ jobs:
         working-directory: node
       - run: pnpm test:coverage
         working-directory: node
+        env:
+          LIBPERM_WINDOWS_LOOPBACK_SHARE: ${{ runner.os == 'Windows' && '1' || '' }}
       - run: cargo llvm-cov report --workspace
       - run: cargo llvm-cov report --workspace --lcov --output-path coverage/lcov-rust.info
       - name: Validate the reports
