@@ -6,7 +6,7 @@ const platformSuite = process.platform === 'win32' ? 'windows' : 'unix';
 const platformCase = process.platform === 'win32'
   ? 'link mode selects the junction or its target'
   : process.platform === 'linux' ? 'posix named qualifier and default ACL state' : 'macos order, masks and native UUID';
-const requiredTests = process.platform === 'linux' ? 14 : 13;
+const requiredTests = process.platform === 'win32' ? 14 : 15;
 
 const coverage = process.argv.includes('--coverage');
 const coverageDirectory = new URL('../../coverage/', import.meta.url);

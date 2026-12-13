@@ -11,7 +11,7 @@ const backend = { win32: 'windows', linux: 'linux', darwin: 'macos' }[
   process.platform as 'win32' | 'linux' | 'darwin'
 ];
 const metrics = 'LF:2\nLH:1\nFNF:1\nFNH:1\n';
-const js = `SF:index.cjs\n${metrics}BRF:2\nBRH:1\nend_of_record\n`;
+const js = 'SF:index.cjs\nLF:2\nLH:2\nFNF:1\nFNH:1\nBRF:2\nBRH:2\nend_of_record\n';
 const rustRecords = [
   `SF:node/src/lib.rs\n${metrics}FNDA:1,_RNvCsbwCdrBHyabl_12libperm_node14inspect_native\nend_of_record\n`,
   `SF:node/src/model.rs\n${metrics}end_of_record\n`,
@@ -49,9 +49,11 @@ test('coverage checker rejects absent, incomplete and unattributed reports', asy
     [`${js}${js.replace('index.cjs', 'test.mts')}`, rust, /only the façade/],
     [js.replace('BRF:2\n', ''), rust, /invalid BRF counter/],
     [js.replace('FNF:1\n', ''), rust, /invalid FNF counter/],
-    [js.replace('BRH:1', 'BRH:3'), rust, /invalid BRH/],
-    [js.replace('LH:1', 'LH:0'), rust, /invalid LH/],
-    [js.replace('LF:2', 'LF:0'), rust, /invalid LH/],
+    [js.replace('BRH:2', 'BRH:3'), rust, /3\/2 for BRH\/BRF/],
+    [js.replace('BRH:2', 'BRH:1'), rust, /1\/2 for BRH\/BRF/],
+    [js.replace('FNH:1', 'FNH:0'), rust, /0\/1 for FNH\/FNF/],
+    [js.replace('LH:2', 'LH:1'), rust, /1\/2 for LH\/LF/],
+    [js.replace('LF:2\nLH:2', 'LF:0\nLH:0'), rust, /0\/0 for LH\/LF/],
     [js, rust.replace('FNH:1', 'FNH:0'), /no execution of the Node inspection bridge/],
     [js, rust.replace('FNDA:1', 'FNDA:0'), /no execution of the Node inspection bridge/],
     [js, rust.replace('14inspect_native\n', '__napi_register__inspect_native___ctor\n'), /no execution of the Node inspection bridge/],

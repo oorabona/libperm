@@ -191,6 +191,12 @@ mod tests {
         );
         assert_eq!(decode_nfs4_acl(&[0, 0, 0, 0]).unwrap(), []);
         assert_eq!(
+            decode_nfs4_acl(&[0, 0, 0, 0, 0, 0, 0, 0])
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidData,
+        );
+        assert_eq!(
             decode_nfs4_acl(&bytes[..bytes.len() - 1])
                 .unwrap_err()
                 .kind(),

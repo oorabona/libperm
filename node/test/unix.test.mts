@@ -53,6 +53,12 @@ test('an earlier link and parent segment are resolved by the native backend', ()
   );
 }));
 
+test('rejects a FIFO without waiting for a writer or reporting a raw OS code', () => fixture(async (root) => {
+  const fifo = join(root, 'fifo');
+  execFileSync('mkfifo', [fifo]);
+  await assert.rejects(libperm.inspect(fifo, 'followTarget'), ioError('InvalidInput', null));
+}));
+
 if (process.platform === 'linux') {
   test('posix named qualifier and default ACL state', () => fixture(async (root) => {
     const file = join(root, 'file');
@@ -65,12 +71,14 @@ if (process.platform === 'linux') {
     assert.ok(plain.platform === 'linux' && plain.acl.type === 'posix');
     assert.deepEqual(plain.acl.value, { access: { type: 'absent' }, default: null });
 
-    execFileSync('setfacl', ['-m', 'u:1234567:r', file]);
+    execFileSync('setfacl', ['-m', 'u:1234567:r,g:2345678:w', file]);
     const named = await libperm.inspect(file, 'followTarget');
     assert.ok(named.platform === 'linux' && named.acl.type === 'posix');
     assert.ok(named.acl.value.access.type === 'present');
     assert.ok(named.acl.value.access.value.some((entry) =>
       entry.qualifier.type === 'user' && entry.qualifier.value === 1234567 && entry.permissions === 4));
+    assert.ok(named.acl.value.access.value.some((entry) =>
+      entry.qualifier.type === 'group' && entry.qualifier.value === 2345678 && entry.permissions === 2));
     assert.equal(named.acl.value.default, null);
 
     const parent = await libperm.inspect(directory, 'followTarget');
@@ -84,11 +92,20 @@ if (process.platform === 'linux') {
       entry.qualifier.type === 'user' && entry.qualifier.value === 1234567 && entry.permissions === 4));
   }));
 
-  test('core I/O error without a raw OS code preserves null', () => fixture(async (root) => {
-    const fifo = join(root, 'fifo');
-    execFileSync('mkfifo', [fifo]);
-    await assert.rejects(libperm.inspect(fifo, 'followTarget'), ioError('InvalidInput', null));
-  }));
+  const nfsRoot = process.env.LIBPERM_NFS_TEST_ROOT;
+  if (nfsRoot) {
+    test('NFSv4 preserves the numeric principal bytes and native directory ACE fields', async () => {
+      const current = await libperm.inspect(join(nfsRoot, 'directory'), 'followTarget');
+      assert.ok(current.platform === 'linux' && current.acl.type === 'nfsV4');
+      assert.ok(current.acl.value.type === 'present');
+      assert.deepEqual(current.acl.value.value[4], {
+        aceType: 0,
+        flags: 0x0b,
+        mask: 0x1200a1,
+        principal: Uint8Array.from(Buffer.from('1234567')),
+      });
+    });
+  }
 } else {
   test('macos order, masks and native UUID', () => fixture(async (root) => {
     const file = join(root, 'file');
@@ -107,4 +124,17 @@ if (process.platform === 'linux') {
     const uuid = Uint8Array.from(Buffer.from('abcdefabcdefabcdefabcdef0000000c', 'hex'));
     for (const entry of entries) assert.deepEqual(entry.principal, uuid);
   }));
+
+  const noAclRoot = process.env.LIBPERM_MACOS_NO_ACL_ROOT;
+  if (noAclRoot) {
+    test('exFAT reports unavailable ACLs and retains BSD metadata', () => fixture(async (root) => {
+      const file = join(root, 'file');
+      writeFileSync(file, 'fixture');
+      const actual = await libperm.inspect(file, 'followTarget');
+      assert.ok(actual.platform === 'macos');
+      assert.deepEqual(actual.acl, { type: 'unavailable' });
+      const { uid, gid, mode } = statSync(file);
+      assert.deepEqual([actual.uid, actual.gid, actual.mode], [uid, gid, mode & 0o7777]);
+    }, noAclRoot));
+  }
 }

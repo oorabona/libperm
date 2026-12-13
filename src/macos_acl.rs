@@ -124,13 +124,16 @@ mod tests {
 
     #[test]
     fn preserves_ace_order_uuids_masks_and_native_flags() {
-        let mut filesec = header(2, 0x0002_8001);
+        let mut filesec = header(3, 0x0002_8001);
         filesec.extend_from_slice(&[0x57; 16]);
         filesec.extend_from_slice(&0x8000_0062u32.to_ne_bytes());
         filesec.extend_from_slice(&0x0200_0004u32.to_ne_bytes());
         filesec.extend_from_slice(&[0xa6; 16]);
         filesec.extend_from_slice(&0x11u32.to_ne_bytes());
         filesec.extend_from_slice(&0x0000_0002u32.to_ne_bytes());
+        filesec.extend_from_slice(&[0x38; 16]);
+        filesec.extend_from_slice(&0x49u32.to_ne_bytes());
+        filesec.extend_from_slice(&0x0000_0040u32.to_ne_bytes());
 
         assert_eq!(
             decode_attributes(&response(Some(&filesec))).unwrap(),
@@ -148,6 +151,12 @@ mod tests {
                         kind: MacosAceKind::Allow,
                         flags: 0x10,
                         mask: 2,
+                    },
+                    MacosAce {
+                        principal: [0x38; 16],
+                        kind: MacosAceKind::Other(9),
+                        flags: 0x40,
+                        mask: 0x40,
                     },
                 ],
             }))
@@ -175,9 +184,19 @@ mod tests {
         let acl = response(Some(&header(0, 0)));
         let mut bad_reference = acl.clone();
         bad_reference[24..28].copy_from_slice(&(-4i32).to_ne_bytes());
+        let mut overlapping_reference = acl.clone();
+        overlapping_reference[24..28].copy_from_slice(&4i32.to_ne_bytes());
+        let mut missing_bitmap = response(None);
+        missing_bitmap[4..8].fill(0);
+        let mut bad_magic = header(0, 0);
+        bad_magic[..4].fill(0);
+        let bad_magic = response(Some(&bad_magic));
         let count_without_entries = response(Some(&header(1, 0)));
         for bytes in [
             bad_reference.as_slice(),
+            &overlapping_reference,
+            &missing_bitmap,
+            &bad_magic,
             &acl[..acl.len() - 1],
             count_without_entries.as_slice(),
         ] {
