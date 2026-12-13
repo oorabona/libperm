@@ -34,18 +34,18 @@ function Assert-PackageFiles {
     }
 }
 Assert-PackageFiles
-cargo publish --dry-run --locked --registry crates-io -p libperm
-if ($LASTEXITCODE) { throw 'The publish dry run failed.' }
 cargo package --locked --registry crates-io -p libperm
 if ($LASTEXITCODE) { throw 'Cargo could not build the release archive.' }
+cargo publish --dry-run --locked --no-verify --registry crates-io -p libperm
+if ($LASTEXITCODE) { throw 'The publish dry run failed.' }
 $archive = 'target/package/libperm-0.1.0.crate'
 $releaseDigest = (Get-FileHash -Algorithm SHA256 $archive -ErrorAction Stop).Hash.ToLowerInvariant()
 "$releaseSha libperm 0.1.0 SHA-256 $releaseDigest"
 ```
 
-Keep the SHA and archive digest for verification. Check the README example in a
-scratch consumer with a path dependency on the extracted crate. Stop if that
-build fails.
+Keep the SHA and archive digest for verification. The Ubuntu CI job also builds
+the README example against the extracted crate in a separate consumer. Keep the
+successful job with the candidate record.
 
 Use the `oorabona` account to create a uniquely named, short-lived
 `publish-new` token at [crates.io](https://crates.io/settings/tokens). In the
@@ -68,7 +68,8 @@ try {
     $main = git ls-remote --exit-code https://github.com/oorabona/libperm.git refs/heads/main
     if ($LASTEXITCODE -or ($main -split '\s+')[0] -ne $releaseSha) { throw 'The verified commit must still be on main.' }
     $env:CARGO_REGISTRY_TOKEN = [System.Net.NetworkCredential]::new('', $secret).Password
-    cargo publish --locked --registry crates-io -p libperm
+    # The package has already been compiled without the publish token.
+    cargo publish --locked --no-verify --registry crates-io -p libperm
     if ($LASTEXITCODE) { throw 'Check the registry for the outcome before taking any further action.' }
 } finally {
     Remove-Item Env:CARGO_REGISTRY_TOKEN -ErrorAction SilentlyContinue
@@ -85,10 +86,11 @@ After the attempt, read `GET /api/v1/crates/libperm/0.1.0` and
 crate from `https://static.crates.io/crates/libperm/libperm-0.1.0.crate` and
 compare its SHA-256 with both the registry `version.checksum` and the recorded
 local digest. Confirm a complete, successful owners response lists `oorabona`
-as a user. Record a stopped preflight separately from an upload rejected by the
-registry. A missing digest or uncertain upload result leaves verification
-indeterminate. In that case, repeat only the read-only checks for `0.1.0`.
-A confirmed digest or owner mismatch fails verification. Enable trust after the
+as a user. Record the outcome as **stopped before upload**, **upload rejected**,
+**indeterminate**, **published with discordant proofs**, or **published and
+verified**. A missing digest or uncertain upload result is indeterminate.
+Repeat only the read-only checks for `0.1.0` when the result is indeterminate.
+A confirmed digest or owner mismatch is discordant. Enable trust after the
 upload is verified.
 
 ## Later releases with Trusted Publishing

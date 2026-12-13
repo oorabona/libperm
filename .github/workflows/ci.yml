@@ -24,6 +24,46 @@ jobs:
           persist-credentials: false
       - run: rustc --version --verbose
       - run: cargo fmt --all --check
+      - name: Lint the release workflow authorization settings
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          yq -o=json 'explode(.)' .github/workflows/publish.yml | jq -e '
+            (.on | keys) == ["workflow_dispatch"]
+            and .on.workflow_dispatch.inputs.version.required == true
+            and .on.workflow_dispatch.inputs.publish.default == false
+            and .permissions == {contents: "read"}
+            and .jobs.ci.needs == "verify"
+            and .jobs.ci.uses == "./.github/workflows/ci.yml"
+            and .jobs.package.needs == "verify"
+            and (.jobs.publish.needs | sort) == ["ci", "package"]
+            and .jobs.publish.if == "inputs.publish && needs.ci.result == '\''success'\'' && needs.package.result == '\''success'\''"
+            and .jobs.publish.environment == "crates-io"
+            and .jobs.publish.concurrency["cancel-in-progress"] == false
+            and ([.jobs | to_entries[] | select(.value.permissions["id-token"] == "write") | .key] == ["publish"])
+            and .jobs.publish.steps[-2].run == .jobs.verify.steps[1].run
+            and .jobs.publish.steps[-2].run != null
+            and .jobs.publish.steps[2].run == .jobs.verify.steps[2].run
+            and all(.jobs[].steps[]?.uses | select(. != null); test("@[0-9a-f]{40}$"))
+          '
+      - name: Verify the Rust package and README example
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          files=$(cargo package --locked --list --registry crates-io -p libperm)
+          diff -u <({ printf '%s\n' .cargo_vcs_info.json Cargo.lock Cargo.toml Cargo.toml.orig LICENSE README.md; git ls-files src/; } | sort) \
+            <(printf '%s\n' "$files" | sort)
+          cargo package --locked --registry crates-io -p libperm
+          version=$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "libperm").version')
+          package_dir="$PWD/target/package/libperm-$version"
+          consumer=$(mktemp -d "$RUNNER_TEMP/libperm-consumer.XXXXXX")
+          trap 'rm -rf -- "$consumer"' EXIT
+          mkdir "$consumer/src"
+          printf '[package]\nname = "libperm-readme-consumer"\nversion = "0.0.0"\nedition = "2024"\n[dependencies]\nlibperm = { path = "%s" }\n' "$package_dir" > "$consumer/Cargo.toml"
+          awk '/^```rust$/ { snippet = 1; next } /^```$/ && snippet { exit } snippet { print }' \
+            "$package_dir/README.md" > "$consumer/src/main.rs"
+          test -s "$consumer/src/main.rs"
+          cargo check --manifest-path "$consumer/Cargo.toml"
       - run: rustup component add llvm-tools
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
