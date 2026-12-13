@@ -29,6 +29,7 @@ jobs:
         shell: bash
         run: |
           yq -o=json 'explode(.)' .github/workflows/publish.yml | jq -e '
+            def expression: "${" + "{";
             def token: "${" + "{ steps.auth.outputs.token }}";
             (.on | keys) == ["workflow_dispatch"]
             and .on.workflow_dispatch.inputs.version.required == true
@@ -48,7 +49,9 @@ jobs:
             and .jobs.publish.steps[-3].uses == "rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9"
             and .jobs.publish.steps[-3].id == "auth"
             and .jobs.publish.steps[-1].env == {CARGO_REGISTRY_TOKEN: token}
-            and ([.. | objects | .env? // empty | .[] | strings | select(contains(token))] == [token])
+            and .jobs.publish.outputs == null
+            and ([.jobs.publish | del(.steps[-1].env) | .. | strings | select(contains(expression))] == [(expression + " github.sha }}")])
+            and all(.jobs.publish.steps[-3], .jobs.publish.steps[-1]; .if == null and (."continue-on-error" // false) == false)
             and .jobs.publish.steps[-1].run == "cargo publish --locked --no-verify --registry crates-io -p libperm"
             and all(.jobs[].steps[]?.uses | select(. != null); test("@[0-9a-f]{40}$"))
           '
@@ -58,13 +61,14 @@ jobs:
         run: |
           fixture=$(mktemp -d "$RUNNER_TEMP/libperm-release.XXXXXX")
           trap 'rm -rf -- "$fixture"' EXIT
-          git init --bare -q "$fixture/remote.git"
-          git push "$fixture/remote.git" HEAD:refs/heads/main
+          git clone --quiet --bare --no-local . "$fixture/remote.git"
+          local_sha=$(git rev-parse HEAD)
+          git -C "$fixture/remote.git" update-ref refs/heads/main "$local_sha"
           export GIT_CONFIG_COUNT=1
           export GIT_CONFIG_KEY_0="url.file://$fixture/remote.git.insteadOf"
           export GIT_CONFIG_VALUE_0=https://github.com/oorabona/libperm.git
           export GITHUB_REF=refs/heads/main
-          export GITHUB_SHA=$(git rev-parse HEAD)
+          export GITHUB_SHA="$local_sha"
           export RELEASE_VERSION=$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "libperm").version')
           yq -r '.jobs.verify.steps[1].run' .github/workflows/publish.yml > "$fixture/verify.sh"
           bash -eo pipefail "$fixture/verify.sh"
@@ -89,19 +93,6 @@ jobs:
           cargo package --locked --registry crates-io -p libperm
           version=$(jq -er '.packages[] | select(.name == "libperm").version' <<< "$metadata")
           package_dir="$PWD/target/package/libperm-$version"
-          python3 - "$package_dir" <<'PY'
-          import pathlib
-          import re
-          import sys
-          from urllib.parse import urlsplit
-
-          package = pathlib.Path(sys.argv[1])
-          readme = (package / 'README.md').read_text(encoding='utf-8')
-          for target in re.findall(r'\]\(([^ )]+)\)', readme):
-              link = urlsplit(target)
-              if not link.scheme and link.path and not (package / link.path).is_file():
-                  raise SystemExit(f'Broken relative package link {target}')
-          PY
           consumer=$(mktemp -d "$RUNNER_TEMP/libperm-consumer.XXXXXX")
           trap 'rm -rf -- "$consumer"' EXIT
           mkdir "$consumer/src"
@@ -110,6 +101,37 @@ jobs:
             "$package_dir/README.md" > "$consumer/src/main.rs"
           test -s "$consumer/src/main.rs"
           cargo check --manifest-path "$consumer/Cargo.toml"
+      - name: Check rendered links in the packaged README
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "libperm").version')
+          package_dir="$PWD/target/package/libperm-$version"
+          rendered=$(gh api --method POST markdown/raw -H 'Content-Type: text/plain' --input "$package_dir/README.md")
+          python3 - "$package_dir" "$rendered" <<'PY'
+          import pathlib
+          import sys
+          from html.parser import HTMLParser
+          from urllib.parse import unquote, urlsplit
+
+          package = pathlib.Path(sys.argv[1]).resolve()
+
+          class ReadmeLinks(HTMLParser):
+              def handle_starttag(self, tag, attrs):
+                  target = dict(attrs).get('href') if tag == 'a' else None
+                  if not target:
+                      return
+                  link = urlsplit(target)
+                  if link.scheme or link.netloc or not link.path:
+                      return
+                  path = (package / unquote(link.path)).resolve()
+                  if not path.is_relative_to(package) or not path.is_file():
+                      raise SystemExit(f'Broken relative package link {target}')
+
+          ReadmeLinks().feed(sys.argv[2])
+          PY
       - run: rustup component add llvm-tools
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
