@@ -5,6 +5,8 @@
   "readme": "../README.md",
   "out": "../../docs-site",
   "navigationLinks": {
+    "Rust API": "https://oorabona.github.io/libperm/rust/libperm/",
+    "Coverage": "https://oorabona.github.io/libperm/coverage/",
     "GitHub": "https://github.com/oorabona/libperm"
   },
   "requiredToBeDocumented": ["Function", "Interface", "TypeAlias"],

@@ -1,4 +1,19 @@
 //! Read-only inspection of native file and directory permissions.
+//!
+//! Call [`inspect`] with a path and a [`LinkMode`] to get the recorded
+//! owner and permissions in the filesystem's native model. A filesystem can
+//! report an ACL as unavailable while still supplying ownership or mode bits.
+//!
+//! ```no_run
+//! use libperm::{LinkMode, inspect};
+//!
+//! let permissions = inspect("example.txt", LinkMode::FollowTarget)?;
+//! println!("{permissions:#?}");
+//! # Ok::<(), std::io::Error>(())
+//! ```
+//!
+//! [Node.js API](https://oorabona.github.io/libperm/) ·
+//! [Test coverage](https://oorabona.github.io/libperm/coverage/)
 
 use std::{ffi::OsString, io, path::Path};
 
