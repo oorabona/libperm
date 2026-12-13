@@ -14,32 +14,57 @@ RUNNERS = {
     'macos-15-intel': 'macOS Intel',
 }
 METRICS = {'lines': ('LH', 'LF'), 'functions': ('FNH', 'FNF'), 'branches': ('BRH', 'BRF')}
+DETAILS = {
+    'lines': ('DA:', r'DA:[1-9][0-9]*,([0-9]+)(?:,[^,\s]+)?'),
+    'functions': ('FNDA:', r'FNDA:([0-9]+),\S.*'),
+    'branches': ('BRDA:', r'BRDA:[1-9][0-9]*,[0-9]+,[0-9]+,([0-9]+|-)'),
+}
 
 
-def read_lcov(path: Path) -> dict[str, list[int]]:
+def read_lcov(path: Path, *, javascript: bool = False, backend: str | None = None) -> dict[str, list[int]]:
     records = re.split(r'(?m)^end_of_record$', path.read_text(encoding='utf-8').strip())
     if len(records) < 2 or records[-1].strip():
         raise ValueError(f'{path}: expected complete LCOV records')
     totals = {metric: [0, 0] for metric in METRICS}
+    sources_seen = set()
     for record in records[:-1]:
         lines = record.splitlines()
-        sources = [line[3:] for line in lines if line.startswith('SF:')]
+        sources = [line[3:].replace('\\', '/') for line in lines if line.startswith('SF:')]
         if len(sources) != 1 or not sources[0].strip():
             raise ValueError(f'{path}: expected a source path in each record')
+        if sources[0] in sources_seen:
+            raise ValueError(f'{path}: repeated source record')
+        sources_seen.add(sources[0])
         for metric, tags in METRICS.items():
+            prefix, pattern = DETAILS[metric]
+            matches = [re.fullmatch(pattern, line) for line in lines if line.startswith(prefix)]
+            if any(match is None for match in matches):
+                raise ValueError(f'{path}: malformed {metric} details')
             counts = [[line[len(tag) + 1:] for line in lines
                        if line.startswith(f'{tag}:')] for tag in tags]
-            if metric == 'branches' and counts == [[], []]:
+            if metric == 'branches' and counts == [[], []] and not matches and not javascript:
                 continue
             if any(len(values) != 1 or not re.fullmatch(r'[0-9]+', values[0]) for values in counts):
                 raise ValueError(f'{path}: invalid {metric} counters')
             hit, found = [int(values[0]) for values in counts]
             if hit > found:
                 raise ValueError(f'{path}: {metric} hits exceed total')
+            # LLVM's combined summaries do not always match its detailed
+            # entries for inlined functions and regions. Node's facade does.
+            if javascript:
+                executed = sum(match.group(1) not in ('0', '-') for match in matches if match)
+                if (hit, found) != (executed, len(matches)):
+                    raise ValueError(f'{path}: {metric} totals contradict facade details')
             totals[metric][0] += hit
             totals[metric][1] += found
     if any(totals[metric][1] == 0 for metric in ('lines', 'functions')):
         raise ValueError(f'{path}: missing coverage data')
+    if javascript and (len(sources_seen) != 1 or not any(
+        source == 'index.cjs' or source.endswith('/node/index.cjs') for source in sources_seen
+    )):
+        raise ValueError(f'{path}: expected only the JavaScript facade')
+    if backend and not any(source == backend or source.endswith('/' + backend) for source in sources_seen):
+        raise ValueError(f'{path}: expected {backend} in the Rust report')
     return totals
 
 
@@ -87,8 +112,13 @@ def checked_run(metadata: Path, commit: str) -> str:
 
 def render(reports: Path, destination: Path, metadata: Path, commit: str) -> None:
     run_id = checked_run(metadata, commit)
-    rust = {runner: read_lcov(reports / f'coverage-{runner}' / 'lcov-rust.info') for runner in RUNNERS}
-    js = {runner: read_lcov(reports / f'coverage-{runner}' / 'lcov-js.info') for runner in RUNNERS}
+    rust = {}
+    js = {}
+    for runner in RUNNERS:
+        artifact = reports / f'coverage-{runner}'
+        platform = runner.split('-')[0].replace('ubuntu', 'linux')
+        rust[runner] = read_lcov(artifact / 'lcov-rust.info', backend=f'src/{platform}.rs')
+        js[runner] = read_lcov(artifact / 'lcov-js.info', javascript=True)
     destination.mkdir(parents=True, exist_ok=True)
     write_badge(destination / 'rust-windows.svg', 'Rust Windows', percentage(rust['windows-2025']['lines']))
     write_badge(destination / 'rust-linux.svg', 'Rust Linux', percentage(rust['ubuntu-24.04']['lines']))

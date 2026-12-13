@@ -65,14 +65,30 @@ jobs:
           fi
           [[ "$run_id" =~ ^[0-9]+$ ]] || { echo '::error::No successful CI run for this revision'; exit 1; }
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" > "$RUNNER_TEMP/coverage-run.json"
-          gh run download "$run_id" --pattern 'coverage-*' --dir "$RUNNER_TEMP/coverage-reports"
+          artifacts=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/artifacts?per_page=100" \
+            --jq '.artifacts[] | select(.expired == false) | [.name, .id] | @tsv')
+          for runner in windows-2025 ubuntu-24.04 macos-15 macos-15-intel; do
+            name="coverage-$runner"
+            artifact_id=$(awk -v name="$name" '$1 == name {print $2}' <<< "$artifacts")
+            if [[ ! "$artifact_id" =~ ^[0-9]+$ ]]; then
+              echo "::error::Expected one unexpired $name artifact for run $run_id"
+              exit 1
+            fi
+            destination="$RUNNER_TEMP/coverage-reports/$name"
+            archive="$RUNNER_TEMP/$name.zip"
+            mkdir -p "$destination"
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact_id/zip" > "$archive"
+            unzip -p "$archive" lcov-rust.info > "$destination/lcov-rust.info"
+            unzip -p "$archive" lcov-js.info > "$destination/lcov-js.info"
+          done
           python3 .github/coverage_pages.py "$RUNNER_TEMP/coverage-reports" docs-site/coverage \
             "$RUNNER_TEMP/coverage-run.json" "$commit"
       - name: Name this build's site artifact
         id: site
         run: |
+          commit=$(git rev-parse HEAD)
           echo "artifact_name=libperm-docs-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
-          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           name: ${{ steps.site.outputs.artifact_name }}
@@ -87,7 +103,7 @@ jobs:
     runs-on: ubuntu-24.04
     concurrency:
       group: pages
-      cancel-in-progress: false
+      queue: max
     permissions:
       contents: read
       pages: write
@@ -103,15 +119,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           BUILT_COMMIT: ${{ needs.build.outputs.commit }}
         run: |
-          current=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
-          if [[ "$current" != "$BUILT_COMMIT" ]]; then
-            echo '::notice::Skipping docs from an older revision of main'
-            exit 0
-          fi
+          [[ "$GITHUB_REF" == refs/heads/main ]] || { echo '::error::Pages requires main'; exit 1; }
           source=$(gh api "repos/$GITHUB_REPOSITORY/pages" --jq .build_type)
           if [[ "$source" != workflow ]]; then
             echo '::error::GitHub Pages must use GitHub Actions as its source'
             exit 1
+          fi
+          current=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          if [[ "$current" != "$BUILT_COMMIT" ]]; then
+            echo '::notice::Skipping docs from an older revision of main'
+            exit 0
           fi
           echo 'publish=true' >> "$GITHUB_OUTPUT"
       - uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

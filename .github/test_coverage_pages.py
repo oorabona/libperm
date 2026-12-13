@@ -29,20 +29,30 @@ def run_renderer(reports: Path, site: Path, metadata: Path) -> subprocess.Comple
                            str(metadata), COMMIT], capture_output=True, text=True, check=False)
 
 
+def js_report(line_hits: int, branch_hits: int) -> str:
+    lines = ''.join(f'DA:{i},{int(i <= line_hits)}\n' for i in range(1, 11))
+    functions = ''.join(f'FNDA:{int(i < 2)},f{i}\n' for i in range(4))
+    branches = ''.join(f'BRDA:{i + 1},0,0,{int(i < branch_hits)}\n' for i in range(2))
+    return (f'SF:index.cjs\n{lines}{functions}{branches}LH:{line_hits}\nLF:10\nFNH:2\nFNF:4\n'
+            f'BRH:{branch_hits}\nBRF:2\nend_of_record\n')
+
+
 class CoveragePagesTest(unittest.TestCase):
     def test_badges_use_the_lowest_runner_and_report_exact_revision(self):
         with tempfile.TemporaryDirectory() as root:
             root = Path(root)
             reports = root / 'reports'
-            for runner, rust_hit, js_hit in zip(RUNNERS, (7, 8, 9, 5), (6, 9, 8, 7), strict=True):
+            for runner, rust_hit, js_hit, branch_hit in zip(
+                RUNNERS, (7, 8, 9, 5), (6, 9, 8, 7), (0, 1, 2, 1), strict=True
+            ):
                 path = reports / f'coverage-{runner}'
                 path.mkdir(parents=True)
-                rust = REPORT.replace('LH:7', f'LH:{rust_hit}')
+                platform = runner.split('-')[0].replace('ubuntu', 'linux')
+                rust = REPORT.replace('src/model.rs', f'src/{platform}.rs').replace('LH:7', f'LH:{rust_hit}')
                 if runner == 'windows-2025':
                     rust += 'SF:src/lib.rs\nLH:2\nLF:5\nFNH:1\nFNF:2\nend_of_record\n'
-                js = REPORT.replace('LH:7', f'LH:{js_hit}')
                 (path / 'lcov-rust.info').write_text(rust, encoding='utf-8')
-                (path / 'lcov-js.info').write_text(js, encoding='utf-8')
+                (path / 'lcov-js.info').write_text(js_report(js_hit, branch_hit), encoding='utf-8')
 
             site = root / 'site'
             metadata = root / 'run.json'
@@ -59,22 +69,53 @@ class CoveragePagesTest(unittest.TestCase):
                 self.assertEqual(svg.attrib['aria-label'], f'{label}: {value}')
                 self.assertEqual([node.text for node in svg.iter('{http://www.w3.org/2000/svg}text')], [label, value])
             page = (site / 'index.html').read_text(encoding='utf-8')
-            self.assertIn('actions/runs/12345', page)
-            self.assertIn(f'commit/{COMMIT}', page)
-            for label, counts in (
-                ('Rust · Windows', '60.0% (9/15)'), ('Rust · Linux', '80.0% (8/10)'),
-                ('Rust · macOS Apple Silicon', '90.0% (9/10)'), ('Rust · macOS Intel', '50.0% (5/10)'),
-                ('JavaScript · Windows', '60.0% (6/10)'), ('JavaScript · Linux', '90.0% (9/10)'),
-                ('JavaScript · macOS Apple Silicon', '80.0% (8/10)'), ('JavaScript · macOS Intel', '70.0% (7/10)'),
+            self.assertIn('href="https://github.com/oorabona/libperm/actions/runs/12345"', page)
+            self.assertIn(f'href="https://github.com/oorabona/libperm/commit/{COMMIT}"', page)
+            for label, counts, branches in (
+                ('Rust · Windows', '60.0% (9/15)', 'Unavailable'),
+                ('Rust · Linux', '80.0% (8/10)', 'Unavailable'),
+                ('Rust · macOS Apple Silicon', '90.0% (9/10)', 'Unavailable'),
+                ('Rust · macOS Intel', '50.0% (5/10)', 'Unavailable'),
+                ('JavaScript · Windows', '60.0% (6/10)', '0.0% (0/2)'),
+                ('JavaScript · Linux', '90.0% (9/10)', '50.0% (1/2)'),
+                ('JavaScript · macOS Apple Silicon', '80.0% (8/10)', '100.0% (2/2)'),
+                ('JavaScript · macOS Intel', '70.0% (7/10)', '50.0% (1/2)'),
             ):
-                self.assertIn(f'<th scope="row">{label}</th><td>{counts}</td>', page)
-            self.assertIn('<td>Unavailable</td>', page)
+                functions = '3/6' if label == 'Rust · Windows' else '2/4'
+                self.assertIn(f'<th scope="row">{label}</th><td>{counts}</td>'
+                              f'<td>50.0% ({functions})</td><td>{branches}</td>', page)
 
-            (reports / 'coverage-macos-15-intel/lcov-js.info').unlink()
-            result = run_renderer(reports, root / 'missing', metadata)
+            for runner in ('ubuntu-24.04', 'macos-15', 'macos-15-intel'):
+                report = reports / f'coverage-{runner}/lcov-js.info'
+                original = report.read_text(encoding='utf-8')
+                report.write_text(js_report(4, 1), encoding='utf-8')
+                result = run_renderer(reports, site, metadata)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn('JS facade min: 40.0%', (site / 'javascript.svg').read_text(encoding='utf-8'))
+                report.write_text(original, encoding='utf-8')
+
+            (reports / 'coverage-macos-15/lcov-rust.info').write_text(
+                REPORT.replace('src/model.rs', 'src/macos.rs').replace('LH:7', 'LH:4'), encoding='utf-8'
+            )
+            result = run_renderer(reports, site, metadata)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('Rust macOS min: 40.0%', (site / 'rust-macos.svg').read_text(encoding='utf-8'))
+
+            report = reports / 'coverage-macos-15-intel/lcov-js.info'
+            report.write_text(js_report(7, 1).replace('BRH:1\nBRF:2\n', ''), encoding='utf-8')
+            result = run_renderer(reports, root / 'invalid', metadata)
             self.assertNotEqual(result.returncode, 0)
-            self.assertIn('coverage-macos-15-intel', result.stderr)
-            self.assertFalse((root / 'missing').exists())
+            self.assertIn('invalid branches counters', result.stderr)
+            self.assertFalse((root / 'invalid').exists())
+            for missing in ('lcov-js.info', 'lcov-rust.info'):
+                report = reports / 'coverage-macos-15-intel' / missing
+                report.unlink()
+                result = run_renderer(reports, root / 'missing', metadata)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(missing, result.stderr)
+                self.assertFalse((root / 'missing').exists())
+                if missing == 'lcov-js.info':
+                    report.write_text(js_report(7, 1), encoding='utf-8')
 
     def test_refuses_unrelated_or_unsuccessful_ci_runs_before_reading_reports(self):
         with tempfile.TemporaryDirectory() as root:
