@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, rmdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, renameSync, rmdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, relative, toNamespacedPath } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -140,10 +140,20 @@ test('ordinary long paths select the same file as an explicit extended-length pa
     assert.match(file, /^[a-z]:\\/i);
     // Use the runner's existing SMB share for the drive containing the fixture.
     const unc = `\\\\localhost\\${file[0]}$${file.slice(2)}`;
-    const remote = await libperm.inspect(toNamespacedPath(unc), 'followTarget');
-    assert.ok(remote.platform === 'windows' && remote.dacl.type === 'entries');
-    assert.equal(remote.owner?.sid, expected.owner?.sid);
-    assert.deepEqual(await libperm.inspect(unc, 'followTarget'), remote);
+    const short = join(root, 'short.txt');
+    const marker = 'S-1-5-21-999999999-999999999-999999999-4242424';
+    // Apply and restore the fixture DACL at a path the PowerShell helper can open.
+    renameSync(file, short);
+    await withTemporaryDacl(root, short, `D:P(A;;0x81;;;${marker})(A;;FA;;;${sid})`, async () => {
+      renameSync(short, file);
+      await withCleanup(async () => {
+        const remote = await libperm.inspect(toNamespacedPath(unc), 'followTarget');
+        assert.ok(remote.platform === 'windows' && remote.dacl.type === 'entries');
+        assert.ok(remote.dacl.value.some(({ kind }) =>
+          kind.type === 'allow' && kind.mask === 129 && kind.trustee.sid === marker));
+        assert.deepEqual(await libperm.inspect(unc, 'followTarget'), remote);
+      }, () => renameSync(file, short), file);
+    });
   }
 
   const target = join(root, 'target');
