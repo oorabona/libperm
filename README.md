@@ -58,12 +58,8 @@ The TypeScript example is in [`node/examples/inspect.mts`](node/examples/inspect
 reject with `ERR_LIBPERM_IO`, the Rust error `kind` and `osError`. The latter
 is `null` when the operating system supplies no error number.
 
-`getFilePermissions(path)` is the synchronous Windows compatibility projection.
-It returns the legacy five-field objects and follows the final link to its
-target. The predecessor inspected the link itself. Use `inspect(path,
-'inspectLink')` to read the link's native ACL. On Linux and macOS the legacy
-function throws `ERR_LIBPERM_UNSUPPORTED`. Linux needs `setfacl` from the
-distribution's ACL tools to run the Node test suite.
+Linux needs `setfacl` from the distribution's ACL tools to run the Node test
+suite.
 
 ## License
 

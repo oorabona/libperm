@@ -4,7 +4,6 @@ import libperm from '@oorabona/libperm';
 
 // Invoke the JS surface with values TypeScript correctly excludes.
 const inspect = libperm.inspect as (...args: unknown[]) => ReturnType<typeof libperm.inspect>;
-const legacy = libperm.getFilePermissions as (...args: unknown[]) => ReturnType<typeof libperm.getFilePermissions>;
 
 function invalid(code: string): (error: unknown) => true {
   return (error) => {
@@ -14,19 +13,15 @@ function invalid(code: string): (error: unknown) => true {
   };
 }
 
-test('both APIs reject omitted, undefined, numeric and non-string paths', async () => {
-  for (const [path, legacyArgs] of [
-    [undefined, []], [undefined, [undefined]], [123, [123]], [Buffer.from('x'), [Buffer.from('x')]],
-  ] as const) {
-    assert.throws(() => legacy(...legacyArgs), invalid('ERR_INVALID_ARG_TYPE'));
+test('inspect rejects omitted, undefined, numeric and buffer paths', async () => {
+  for (const path of [undefined, 123, Buffer.from('x')]) {
     await assert.rejects(inspect(path, 'followTarget'), invalid('ERR_INVALID_ARG_TYPE'));
   }
   await assert.rejects(inspect(), invalid('ERR_INVALID_ARG_TYPE'));
 });
 
-test('both APIs reject an empty path, embedded NUL or lone surrogate', async () => {
+test('inspect rejects an empty path, embedded NUL or lone surrogate', async () => {
   for (const path of ['', 'a\0b', 'x\uD800']) {
-    assert.throws(() => legacy(path), invalid('ERR_INVALID_ARG_VALUE'));
     const result = inspect(path, 'followTarget');
     assert.ok(result instanceof Promise);
     await assert.rejects(result, invalid('ERR_INVALID_ARG_VALUE'));
