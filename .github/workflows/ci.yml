@@ -23,6 +23,15 @@ jobs:
           persist-credentials: false
       - run: rustc --version --verbose
       - run: cargo fmt --all --check
+      - run: rustup component add llvm-tools
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-llvm-cov@0.9.2
+      - name: Set the shared Rust coverage environment
+        shell: bash
+        run: |
+          git rev-parse HEAD
+          cargo llvm-cov show-env >> "$GITHUB_ENV"
       - run: cargo test --locked
       - name: Test a loopback NFSv4.2 export
         if: runner.os == 'Linux'
@@ -64,8 +73,11 @@ jobs:
           exported=true
           sudo timeout 30s mount -t nfs -o vers=4.2,proto=tcp,ro,nosuid,nodev,noexec 127.0.0.1:/ "$client_root"
           findmnt --mountpoint "$client_root" --output SOURCE,FSTYPE,OPTIONS
-          LIBPERM_NFS_TEST_ROOT="$client_root" cargo test --locked --test linux_inspect \
-            reads_real_nfsv4_file_directory_and_link_acls -- --ignored --exact
+          export LLVM_PROFILE_FILE="$CARGO_LLVM_COV_TARGET_DIR/fixture-%p-%m.profraw"
+          output=$(LIBPERM_NFS_TEST_ROOT="$client_root" cargo test --locked --test linux_inspect \
+            reads_real_nfsv4_file_directory_and_link_acls -- --ignored --exact)
+          printf '%s\n' "$output"
+          grep -Fq 'test reads_real_nfsv4_file_directory_and_link_acls ... ok' <<< "$output"
       - name: Test unavailable ACLs on exFAT
         if: runner.os == 'macOS'
         shell: bash
@@ -84,8 +96,28 @@ jobs:
           hdiutil create -size 64m -layout NONE -fs ExFAT "$image"
           hdiutil attach -nobrowse -mountpoint "$volume" "$image"
           mounted=true
-          LIBPERM_MACOS_NO_ACL_ROOT="$volume" cargo test --locked --test macos_inspect \
-            reports_unavailable_acl_and_retains_bsd_metadata -- --ignored --exact
+          export LLVM_PROFILE_FILE="$CARGO_LLVM_COV_TARGET_DIR/fixture-%p-%m.profraw"
+          output=$(LIBPERM_MACOS_NO_ACL_ROOT="$volume" cargo test --locked --test macos_inspect \
+            reports_unavailable_acl_and_retains_bsd_metadata -- --ignored --exact)
+          printf '%s\n' "$output"
+          grep -Fq 'test reports_unavailable_acl_and_retains_bsd_metadata ... ok' <<< "$output"
+      - name: Verify the selected fixture contributed a Rust profile
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          FIXTURE_TEST: ${{ runner.os == 'Linux' && 'reads_real_nfsv4_file_directory_and_link_acls' || 'reports_unavailable_acl_and_retains_bsd_metadata' }}
+        run: |
+          llvm_profdata="$(rustc --print target-libdir)/../bin/llvm-profdata"
+          for profile in "$CARGO_LLVM_COV_TARGET_DIR"/fixture-*.profraw; do
+            if [[ -f "$profile" ]] &&
+                "$llvm_profdata" show --counts --function="$FIXTURE_TEST" "$profile" |
+                  grep -Eq 'Function count: [1-9][0-9]*'; then
+              printf 'Recorded coverage for %s\n' "$FIXTURE_TEST"
+              exit 0
+            fi
+          done
+          echo '::error::The selected fixture did not produce an instrumented test profile'
+          exit 1
       - run: cargo clippy --locked --all-targets -- -D warnings
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -98,10 +130,33 @@ jobs:
         working-directory: node
       - run: pnpm build
         working-directory: node
+      - name: Keep the loaded addon available to LLVM
+        shell: pwsh
+        run: |
+          # napi-rs moves the Cargo library into the Node package under a .node name.
+          $library = switch ($env:RUNNER_OS) {
+            'Windows' { 'libperm_node.dll' }
+            'Linux' { 'liblibperm_node.so' }
+            'macOS' { 'liblibperm_node.dylib' }
+          }
+          Copy-Item -LiteralPath 'node/native/libperm.node' -Destination (Join-Path $env:CARGO_LLVM_COV_BUILD_DIR "debug/$library")
       - run: git diff --exit-code -- Cargo.lock node/pnpm-lock.yaml
       - run: cargo test --locked -p libperm-node
       - run: cargo clippy --locked -p libperm-node --all-targets -- -D warnings
+      - run: pnpm exec tsc --version
+        working-directory: node
       - run: pnpm typecheck
         working-directory: node
-      - run: pnpm test
+      - run: pnpm test:coverage
         working-directory: node
+      - run: cargo llvm-cov report --workspace
+      - run: cargo llvm-cov report --workspace --lcov --output-path coverage/lcov-rust.info
+      - name: Validate the reports
+        run: node node/test/check-coverage.mts coverage/lcov-js.info coverage/lcov-rust.info
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-${{ matrix.os }}
+          if-no-files-found: error
+          path: |
+            coverage/lcov-js.info
+            coverage/lcov-rust.info

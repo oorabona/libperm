@@ -1,13 +1,23 @@
 import { spawnSync } from 'node:child_process';
+import { mkdirSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 
 const platformSuite = process.platform === 'win32' ? 'windows' : 'unix';
 const platformCase = process.platform === 'win32'
   ? 'link mode selects the junction or its target'
   : process.platform === 'linux' ? 'posix named qualifier and default ACL state' : 'macos order, masks and native UUID';
-const requiredTests = process.platform === 'linux' ? 12 : 11;
+const requiredTests = process.platform === 'linux' ? 14 : 13;
 
+const coverage = process.argv.includes('--coverage');
+const coverageDirectory = new URL('../../coverage/', import.meta.url);
+if (coverage) mkdirSync(coverageDirectory, { recursive: true });
 const run = spawnSync(process.execPath, [
-  '--test', '--test-reporter=tap', 'test/api.test.mts', 'test/refusal.test.mts', `test/${platformSuite}.test.mts`,
+  '--test', '--test-reporter=tap', '--test-reporter-destination=stdout',
+  ...(coverage ? [
+    '--experimental-test-coverage', '--test-coverage-include=index.cjs',
+    '--test-reporter=lcov', `--test-reporter-destination=${fileURLToPath(new URL('lcov-js.info', coverageDirectory))}`,
+  ] : []),
+  'test/api.test.mts', 'test/coverage.test.mts', 'test/refusal.test.mts', `test/${platformSuite}.test.mts`,
 ], { cwd: new URL('../', import.meta.url), encoding: 'utf8' });
 
 if (run.error) throw run.error;
