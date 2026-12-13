@@ -199,7 +199,7 @@ jobs:
           printf '[nfsd]\nhost=127.0.0.1\nvers3=n\nudp=n\ngrace-time=5\n' | sudo tee "$config" >/dev/null
           sudo apt-get update -qq
           started=true
-          sudo apt-get install -y --no-install-recommends acl nfs-kernel-server
+          sudo apt-get install -y --no-install-recommends acl dosfstools nfs-kernel-server
           sudo systemctl start nfs-server.service
 
           touch "$export_root/with-acl"
@@ -223,6 +223,30 @@ jobs:
             --test-name-pattern="^$test_name$" node/test/unix.test.mts |
             tee "$RUNNER_TEMP/libperm-nfsv4-node.log"
           grep -Eq "^ok [0-9]+ - $test_name$" "$RUNNER_TEMP/libperm-nfsv4-node.log"
+      - name: Test unavailable ACLs on FAT16
+        if: runner.os == 'Linux'
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          fixture=$(mktemp -d "$RUNNER_TEMP/libperm-fat.XXXXXX")
+          image="$fixture/fixture.img"
+          volume="$fixture/volume"
+          cleanup() {
+            if mountpoint -q "$volume"; then sudo umount -- "$volume" || return; fi
+            rm -f -- "$image"
+            rmdir -- "$volume" "$fixture"
+          }
+          mkdir -- "$volume"
+          trap cleanup EXIT
+          truncate -s 16M "$image"
+          mkfs.fat -F 16 "$image"
+          sudo mount -t vfat -o "loop,uid=$(id -u),gid=$(id -g),umask=077,nosuid,nodev,noexec" "$image" "$volume"
+          test "$(findmnt --mountpoint "$volume" --noheadings --output FSTYPE)" = vfat
+          export LLVM_PROFILE_FILE="$CARGO_LLVM_COV_TARGET_DIR/fixture-fat-%p-%m.profraw"
+          LIBPERM_LINUX_NO_ACL_ROOT="$volume" cargo test --locked --test linux_inspect \
+            retains_mode_and_owner_when_persistent_acls_are_unavailable -- --ignored --exact |
+            tee "$RUNNER_TEMP/libperm-fat-test.log"
+          grep -Fq 'test retains_mode_and_owner_when_persistent_acls_are_unavailable ... ok' "$RUNNER_TEMP/libperm-fat-test.log"
       - name: Test unavailable ACLs on exFAT
         if: runner.os == 'macOS'
         shell: bash
@@ -251,23 +275,33 @@ jobs:
             --test-name-pattern="^$test_name$" node/test/unix.test.mts |
             tee "$RUNNER_TEMP/libperm-exfat-node.log"
           grep -Eq "^ok [0-9]+ - $test_name$" "$RUNNER_TEMP/libperm-exfat-node.log"
-      - name: Verify the selected fixture contributed a Rust profile
+      - name: Verify the selected fixtures contributed Rust profiles
         if: runner.os != 'Windows'
         shell: bash
         env:
           FIXTURE_TEST: ${{ runner.os == 'Linux' && 'reads_real_nfsv4_file_directory_and_link_acls' || 'reports_unavailable_acl_and_retains_bsd_metadata' }}
         run: |
           llvm_profdata="$(rustc --print target-libdir)/../bin/llvm-profdata"
-          for profile in "$CARGO_LLVM_COV_TARGET_DIR"/fixture-*.profraw; do
-            if [[ -f "$profile" ]] &&
-                "$llvm_profdata" show --counts --function="$FIXTURE_TEST" "$profile" |
-                  grep -Eq 'Function count: [1-9][0-9]*'; then
-              printf 'Recorded coverage for %s\n' "$FIXTURE_TEST"
-              exit 0
+          tests=("$FIXTURE_TEST")
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            tests+=(retains_mode_and_owner_when_persistent_acls_are_unavailable)
+          fi
+          for test_name in "${tests[@]}"; do
+            recorded=false
+            for profile in "$CARGO_LLVM_COV_TARGET_DIR"/fixture-*.profraw; do
+              if [[ -f "$profile" ]] &&
+                  "$llvm_profdata" show --counts --function="$test_name" "$profile" |
+                    grep -Eq 'Function count: [1-9][0-9]*'; then
+                printf 'Recorded coverage for %s\n' "$test_name"
+                recorded=true
+                break
+              fi
+            done
+            if ! "$recorded"; then
+              echo "::error::$test_name did not produce an instrumented test profile"
+              exit 1
             fi
           done
-          echo '::error::The selected fixture did not produce an instrumented test profile'
-          exit 1
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: git diff --exit-code -- Cargo.lock node/pnpm-lock.yaml
       - run: cargo test --locked -p libperm-node
