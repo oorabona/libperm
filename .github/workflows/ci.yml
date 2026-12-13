@@ -84,10 +84,10 @@ jobs:
           sudo timeout 30s mount -t nfs -o vers=4.2,proto=tcp,ro,nosuid,nodev,noexec 127.0.0.1:/ "$client_root"
           findmnt --mountpoint "$client_root" --output SOURCE,FSTYPE,OPTIONS
           export LLVM_PROFILE_FILE="$CARGO_LLVM_COV_TARGET_DIR/fixture-%p-%m.profraw"
-          output=$(LIBPERM_NFS_TEST_ROOT="$client_root" cargo test --locked --test linux_inspect \
-            reads_real_nfsv4_file_directory_and_link_acls -- --ignored --exact)
-          printf '%s\n' "$output"
-          grep -Fq 'test reads_real_nfsv4_file_directory_and_link_acls ... ok' <<< "$output"
+          LIBPERM_NFS_TEST_ROOT="$client_root" cargo test --locked --test linux_inspect \
+            reads_real_nfsv4_file_directory_and_link_acls -- --ignored --exact |
+            tee "$RUNNER_TEMP/libperm-nfsv4-test.log"
+          grep -Fq 'test reads_real_nfsv4_file_directory_and_link_acls ... ok' "$RUNNER_TEMP/libperm-nfsv4-test.log"
       - name: Test unavailable ACLs on exFAT
         if: runner.os == 'macOS'
         shell: bash
@@ -107,10 +107,10 @@ jobs:
           hdiutil attach -nobrowse -mountpoint "$volume" "$image"
           mounted=true
           export LLVM_PROFILE_FILE="$CARGO_LLVM_COV_TARGET_DIR/fixture-%p-%m.profraw"
-          output=$(LIBPERM_MACOS_NO_ACL_ROOT="$volume" cargo test --locked --test macos_inspect \
-            reports_unavailable_acl_and_retains_bsd_metadata -- --ignored --exact)
-          printf '%s\n' "$output"
-          grep -Fq 'test reports_unavailable_acl_and_retains_bsd_metadata ... ok' <<< "$output"
+          LIBPERM_MACOS_NO_ACL_ROOT="$volume" cargo test --locked --test macos_inspect \
+            reports_unavailable_acl_and_retains_bsd_metadata -- --ignored --exact |
+            tee "$RUNNER_TEMP/libperm-exfat-test.log"
+          grep -Fq 'test reports_unavailable_acl_and_retains_bsd_metadata ... ok' "$RUNNER_TEMP/libperm-exfat-test.log"
       - name: Verify the selected fixture contributed a Rust profile
         if: runner.os != 'Windows'
         shell: bash

@@ -12,9 +12,12 @@ const backend = { win32: 'windows', linux: 'linux', darwin: 'macos' }[
 ];
 const metrics = 'LF:2\nLH:1\nFNF:1\nFNH:1\n';
 const js = `SF:index.cjs\n${metrics}BRF:2\nBRH:1\nend_of_record\n`;
-const rust = `SF:node/src/lib.rs\n${metrics}FNDA:1,_RNvCsbwCdrBHyabl_12libperm_node14inspect_native\nend_of_record\n`
-  + `SF:node/src/model.rs\n${metrics}end_of_record\n`
-  + `SF:src/${backend}.rs\n${metrics}end_of_record\n`;
+const rustRecords = [
+  `SF:node/src/lib.rs\n${metrics}FNDA:1,_RNvCsbwCdrBHyabl_12libperm_node14inspect_native\nend_of_record\n`,
+  `SF:node/src/model.rs\n${metrics}end_of_record\n`,
+  `SF:src/${backend}.rs\n${metrics}end_of_record\n`,
+];
+const rust = rustRecords.join('');
 
 function check(root: string, jsReport: string | undefined, rustReport: string) {
   const jsPath = join(root, 'facade.info');
@@ -49,13 +52,20 @@ test('coverage checker rejects absent, incomplete and unattributed reports', asy
     [js.replace('BRH:1', 'BRH:3'), rust, /invalid BRH/],
     [js.replace('LH:1', 'LH:0'), rust, /invalid LH/],
     [js.replace('LF:2', 'LF:0'), rust, /invalid LH/],
-    [js, rust.replace('FNH:1\n', ''), /invalid FNH counter/],
-    [js, rust.replace('FNH:1', 'FNH:2'), /invalid FNH/],
     [js, rust.replace('FNH:1', 'FNH:0'), /no execution of the Node inspection bridge/],
-    [js, rust.replace(`SF:src/${backend}.rs`, 'SF:src/different.rs'), /coverage record for/],
     [js, rust.replace('FNDA:1', 'FNDA:0'), /no execution of the Node inspection bridge/],
     [js, rust.replace('14inspect_native\n', '__napi_register__inspect_native___ctor\n'), /no execution of the Node inspection bridge/],
   ];
+  for (const record of rustRecords) {
+    cases.push(
+      [js, rust.replace(record, ''), /coverage record for/],
+      [js, rust.replace(record, record.replace('FNF:1\n', '')), /invalid FNF counter/],
+      [js, rust.replace(record, record.replace('FNH:1\n', '')), /invalid FNH counter/],
+      [js, rust.replace(record, record.replace('FNH:1', 'FNH:2')), /invalid FNH/],
+      [js, rust.replace(record, record.replace('LH:1', 'LH:0')), /invalid LH/],
+      [js, rust.replace(record, record.replace('LH:1', 'LH:3')), /invalid LH/],
+    );
+  }
   for (const [jsReport, rustReport, expected] of cases) {
     await fixture(async (root) => {
       const result = check(root, jsReport, rustReport);
