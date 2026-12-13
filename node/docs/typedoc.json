@@ -1,0 +1,17 @@
+{
+  "$schema": "https://typedoc.org/schema.json",
+  "name": "libperm for Node.js",
+  "entryPoints": ["../index.d.cts"],
+  "readme": "../README.md",
+  "out": "../../docs-site",
+  "navigationLinks": {
+    "GitHub": "https://github.com/oorabona/libperm"
+  },
+  "requiredToBeDocumented": ["Function", "Interface", "TypeAlias"],
+  "validation": {
+    "notExported": true,
+    "invalidLink": true,
+    "notDocumented": true
+  },
+  "treatWarningsAsErrors": true
+}

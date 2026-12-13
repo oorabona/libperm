@@ -1,0 +1,8 @@
+{
+  "compilerOptions": {
+    "module": "NodeNext",
+    "strict": true,
+    "types": []
+  },
+  "files": ["../index.d.cts"]
+}

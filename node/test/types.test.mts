@@ -2,6 +2,25 @@ import type { Inspection } from '@oorabona/libperm';
 import type libperm from '@oorabona/libperm';
 // @ts-expect-error The alpha binding no longer exposes the compatibility projection.
 export type { FilePermission } from '@oorabona/libperm';
+export type {
+  LinuxAcl,
+  LinuxNfsV4Ace,
+  LinuxNfsV4State,
+  LinuxPosixAcl,
+  LinuxPosixEntry,
+  LinuxPosixQualifier,
+  LinuxPosixState,
+  MacosAce,
+  MacosAceKind,
+  MacosAcl,
+  MacosExtendedAcl,
+  WindowsAccount,
+  WindowsAce,
+  WindowsAceKind,
+  WindowsDacl,
+  WindowsDaclFlags,
+  WindowsIdentity,
+} from '@oorabona/libperm';
 
 // Compile-time assertions on the same declarations imported by the example.
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false;

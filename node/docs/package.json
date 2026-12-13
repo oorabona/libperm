@@ -1,0 +1,12 @@
+{
+  "name": "@oorabona/libperm-docs",
+  "private": true,
+  "packageManager": "pnpm@12.24.0",
+  "scripts": {
+    "build": "typedoc"
+  },
+  "devDependencies": {
+    "typedoc": "0.28.20",
+    "typescript": "6.0.3"
+  }
+}
