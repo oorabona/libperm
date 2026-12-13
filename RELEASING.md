@@ -27,12 +27,17 @@ if ($LASTEXITCODE -or -not ($manifest.packages | Where-Object { $_.name -eq 'lib
     throw 'The first release must be libperm 0.1.0.'
 }
 $expected = @('.cargo_vcs_info.json', 'Cargo.lock', 'Cargo.toml', 'Cargo.toml.orig', 'LICENSE', 'README.md') + @(git ls-files -- src/)
-$listed = cargo package --locked --list -p libperm
-if ($LASTEXITCODE -or (Compare-Object ($expected | Sort-Object -CaseSensitive) ($listed | Sort-Object -CaseSensitive) -CaseSensitive)) {
-    throw 'The package must contain exactly the expected files and tracked sources.'
+function Assert-PackageFiles {
+    $listed = cargo package --locked --list --registry crates-io -p libperm | ForEach-Object { $_.Replace('\', '/') }
+    if ($LASTEXITCODE -or (Compare-Object $expected $listed -CaseSensitive)) {
+        throw 'The package must contain exactly the expected files and tracked sources.'
+    }
 }
+Assert-PackageFiles
 cargo publish --dry-run --locked --registry crates-io -p libperm
 if ($LASTEXITCODE) { throw 'The publish dry run failed.' }
+cargo package --locked --registry crates-io -p libperm
+if ($LASTEXITCODE) { throw 'Cargo could not build the release archive.' }
 $archive = 'target/package/libperm-0.1.0.crate'
 $releaseDigest = (Get-FileHash -Algorithm SHA256 $archive).Hash.ToLowerInvariant()
 "$releaseSha libperm 0.1.0 SHA-256 $releaseDigest"
@@ -50,6 +55,7 @@ invoking Cargo.
 ```powershell
 $secret = Read-Host 'One-off crates.io publish token' -AsSecureString
 try {
+    Assert-PackageFiles
     $availability = Invoke-WebRequest -SkipHttpErrorCheck -UserAgent 'libperm release' -Uri 'https://crates.io/api/v1/crates/libperm'
     if ($availability.StatusCode -ne 404) { throw 'The crate name is no longer confirmed available.' }
     $main = git ls-remote --exit-code origin refs/heads/main
