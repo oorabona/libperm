@@ -186,6 +186,7 @@ jobs:
           $commands = Join-Path $fixture 'create.txt'
           New-Item -ItemType Directory -Path $fixture | Out-Null
           $mountAttempted = $false
+          $attachedConfirmed = $false
           $testFailure = $null
           try {
             # DiskPart creates only the image file. The storage cmdlets bind all
@@ -201,6 +202,7 @@ jobs:
             if (!$mounted.Attached -or $mounted.ImagePath -ne $image) {
               throw 'The returned disk image does not identify the mounted fixture'
             }
+            $attachedConfirmed = $true
             $disks = @($mounted | Get-Disk)
             if ($disks.Count -ne 1 -or $disks[0].PartitionStyle -ne 'RAW' -or
                 $disks[0].IsBoot -or $disks[0].IsSystem) {
@@ -239,11 +241,16 @@ jobs:
             }
 
             $profdata = Join-Path (rustc --print target-libdir) '../bin/llvm-profdata.exe'
-            foreach ($target in @(@{ Prefix = 'rust'; Function = $rustTest.Split(':')[-1] },
-                                  @{ Prefix = 'node'; Function = 'inspect_native' })) {
+            $rustFunction = $rustTest.Split(':')[-1]
+            # Match the entire Rust v0 function path. Only disambiguators vary
+            # across builds. Registration and closure symbols have other paths.
+            $disambiguator = '(?:s[a-zA-Z0-9]*_)?'
+            $rustSymbol = "_RNvNtC${disambiguator}7inspect7windows${disambiguator}$($rustFunction.Length)$rustFunction"
+            $nodeSymbol = "_RNvC${disambiguator}12libperm_node14inspect_native"
+            foreach ($target in @(@{ Prefix = 'rust'; Function = $rustFunction; Symbol = $rustSymbol },
+                                  @{ Prefix = 'node'; Function = 'inspect_native'; Symbol = $nodeSymbol })) {
               $recorded = $false
-              $symbol = '  (?:.*{0})?{1}(?:\.llvm\.\d+)?:' -f $target.Function.Length, [regex]::Escape($target.Function)
-              $executed = "(?m)^$symbol\n(?:^    .*\n)*?^    Function count: [1-9]\d*\s*$"
+              $executed = "(?m)^  $($target.Symbol)(?:\.llvm\.\d+)?:\n(?:^    .*\n)*?^    Function count: [1-9]\d*\s*$"
               foreach ($profile in Get-ChildItem -LiteralPath $env:CARGO_LLVM_COV_TARGET_DIR -Filter "fixture-windows-$($target.Prefix)-*.profraw") {
                 $counts = & $profdata show --counts "--function=$($target.Function)" $profile.FullName
                 if ($LASTEXITCODE -eq 0 -and ($counts -join "`n") -cmatch $executed) {
@@ -257,26 +264,27 @@ jobs:
           } catch {
             $testFailure = $_
           } finally {
-            $cleanupErrors = [Collections.Generic.List[Exception]]::new()
+            $cleanupErrors = [Collections.Generic.List[System.Management.Automation.ErrorRecord]]::new()
             try {
-              if ($mountAttempted -and (Get-DiskImage -ImagePath $image).Attached) {
+              if ($attachedConfirmed -or ($mountAttempted -and (Get-DiskImage -ImagePath $image).Attached)) {
                 Dismount-DiskImage -ImagePath $image | Out-Null
                 if ((Get-DiskImage -ImagePath $image).Attached) { throw 'Fixture VHDX is still attached' }
               }
               [IO.File]::Delete($image)
             } catch {
-              $cleanupErrors.Add($_.Exception)
+              $cleanupErrors.Add($_)
             }
             try {
               [IO.File]::Delete($commands)
               [IO.Directory]::Delete($fixture)
               if (Test-Path -LiteralPath $fixture) { throw 'Fixture directory was not removed' }
             } catch {
-              $cleanupErrors.Add($_.Exception)
+              $cleanupErrors.Add($_)
             }
             if ($cleanupErrors.Count) {
-              if ($testFailure) { $cleanupErrors.Insert(0, $testFailure.Exception) }
-              throw [AggregateException]::new('Could not clean up the Windows FAT fixture', $cleanupErrors.ToArray())
+              if ($testFailure) { $cleanupErrors.Insert(0, $testFailure) }
+              foreach ($failure in $cleanupErrors) { Write-Error -ErrorRecord $failure -ErrorAction Continue }
+              throw 'Could not clean up the Windows FAT fixture'
             }
             Write-Host 'Removed the Windows FAT fixture'
           }
