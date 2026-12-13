@@ -57,13 +57,7 @@ jobs:
             *) printf '::error::Unexpected crate response HTTP %s.\n' "$crate_status"; exit 1 ;;
           esac
           # The version endpoint uses exact spellings, while registry uniqueness ignores build metadata.
-          jq -e --arg version "${RELEASE_VERSION%%+*}" '
-            .crate.id == "libperm"
-            and (.versions | type == "array" and length > 0)
-            and all(.versions[]; (.num | type == "string"))
-            and ((.crate.versions | sort) == ([.versions[].id] | sort))
-            and (any(.versions[]; (.num | split("+")[0]) == $version) | not)
-          ' "$response" > /dev/null || {
+          jq -e --arg version "${RELEASE_VERSION%%+*}" -f .github/release-version-available.jq "$response" > /dev/null || {
             echo '::error::The version already exists or crates.io did not return a usable version inventory.'
             exit 1
           }

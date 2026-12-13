@@ -29,6 +29,7 @@ jobs:
         shell: bash
         run: |
           yq -o=json 'explode(.)' .github/workflows/publish.yml | jq -e '
+            def token: "${" + "{ steps.auth.outputs.token }}";
             (.on | keys) == ["workflow_dispatch"]
             and .on.workflow_dispatch.inputs.version.required == true
             and .on.workflow_dispatch.inputs.publish.default == false
@@ -44,8 +45,38 @@ jobs:
             and .jobs.publish.steps[-2].run == .jobs.verify.steps[1].run
             and .jobs.publish.steps[-2].run != null
             and .jobs.publish.steps[2].run == .jobs.verify.steps[2].run
+            and .jobs.publish.steps[-3].uses == "rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9"
+            and .jobs.publish.steps[-3].id == "auth"
+            and .jobs.publish.steps[-1].env == {CARGO_REGISTRY_TOKEN: token}
+            and ([.. | objects | .env? // empty | .[] | strings | select(contains(token))] == [token])
+            and .jobs.publish.steps[-1].run == "cargo publish --locked --no-verify --registry crates-io -p libperm"
             and all(.jobs[].steps[]?.uses | select(. != null); test("@[0-9a-f]{40}$"))
           '
+      - name: Exercise release admission with a temporary Git repository
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          fixture=$(mktemp -d "$RUNNER_TEMP/libperm-release.XXXXXX")
+          trap 'rm -rf -- "$fixture"' EXIT
+          git init --bare -q "$fixture/remote.git"
+          git push "$fixture/remote.git" HEAD:refs/heads/main
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="url.file://$fixture/remote.git.insteadOf"
+          export GIT_CONFIG_VALUE_0=https://github.com/oorabona/libperm.git
+          export GITHUB_REF=refs/heads/main
+          export GITHUB_SHA=$(git rev-parse HEAD)
+          export RELEASE_VERSION=$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "libperm").version')
+          yq -r '.jobs.verify.steps[1].run' .github/workflows/publish.yml > "$fixture/verify.sh"
+          bash -eo pipefail "$fixture/verify.sh"
+          if GITHUB_REF=refs/heads/other bash -eo pipefail "$fixture/verify.sh"; then exit 1; fi
+          if RELEASE_VERSION=wrong bash -eo pipefail "$fixture/verify.sh"; then exit 1; fi
+          if GITHUB_SHA=stale bash -eo pipefail "$fixture/verify.sh"; then exit 1; fi
+
+          printf '%s\n' '{"crate":{"id":"libperm","versions":[42]},"versions":[{"id":42,"num":"0.1.0+build.1","yanked":true}]}' > "$fixture/registry.json"
+          jq -e --arg version 0.1.1 -f .github/release-version-available.jq "$fixture/registry.json"
+          if jq -e --arg version 0.1.0 -f .github/release-version-available.jq "$fixture/registry.json"; then exit 1; fi
+          jq '.versions = []' "$fixture/registry.json" > "$fixture/incomplete.json"
+          if jq -e --arg version 0.1.1 -f .github/release-version-available.jq "$fixture/incomplete.json"; then exit 1; fi
       - name: Verify the Rust package and README example
         if: runner.os == 'Linux'
         shell: bash
@@ -53,9 +84,24 @@ jobs:
           files=$(cargo package --locked --list --registry crates-io -p libperm)
           diff -u <({ printf '%s\n' .cargo_vcs_info.json Cargo.lock Cargo.toml Cargo.toml.orig LICENSE README.md; git ls-files src/; } | sort) \
             <(printf '%s\n' "$files" | sort)
+          metadata=$(cargo metadata --locked --no-deps --format-version 1)
+          jq -e '.packages[] | select(.name == "libperm") | .license == "MIT" and .publish == ["crates-io"]' <<< "$metadata"
           cargo package --locked --registry crates-io -p libperm
-          version=$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "libperm").version')
+          version=$(jq -er '.packages[] | select(.name == "libperm").version' <<< "$metadata")
           package_dir="$PWD/target/package/libperm-$version"
+          python3 - "$package_dir" <<'PY'
+          import pathlib
+          import re
+          import sys
+          from urllib.parse import urlsplit
+
+          package = pathlib.Path(sys.argv[1])
+          readme = (package / 'README.md').read_text(encoding='utf-8')
+          for target in re.findall(r'\]\(([^ )]+)\)', readme):
+              link = urlsplit(target)
+              if not link.scheme and link.path and not (package / link.path).is_file():
+                  raise SystemExit(f'Broken relative package link {target}')
+          PY
           consumer=$(mktemp -d "$RUNNER_TEMP/libperm-consumer.XXXXXX")
           trap 'rm -rf -- "$consumer"' EXIT
           mkdir "$consumer/src"
