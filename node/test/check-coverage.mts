@@ -6,9 +6,13 @@ type SourceRecord = {
   lines: string[];
 };
 
+function sourcePath(path: string): string {
+  return process.platform === 'win32' ? path.replace(/^[a-z]:/, (drive) => drive.toUpperCase()) : path;
+}
+
 function readReport(file: string, sourceRoot: string): SourceRecord[] {
   const contents = readFileSync(file, 'utf8').trimEnd();
-  if (!contents.endsWith('end_of_record')) {
+  if (!/(?:^|\n)end_of_record$/.test(contents)) {
     throw new Error(`${file}: incomplete or empty LCOV report`);
   }
   return contents.split(/^end_of_record\r?$/m).slice(0, -1).map((text) => {
@@ -17,12 +21,12 @@ function readReport(file: string, sourceRoot: string): SourceRecord[] {
     if (!source || source === 'SF:' || duplicates.length) {
       throw new Error(`${file}: expected one source path per record`);
     }
-    return { path: resolve(sourceRoot, source.slice(3)), lines };
+    return { path: sourcePath(resolve(sourceRoot, source.slice(3))), lines };
   });
 }
 
 function requireRecord(records: SourceRecord[], path: string): SourceRecord {
-  const [record, ...duplicates] = records.filter((candidate) => candidate.path === path);
+  const [record, ...duplicates] = records.filter((candidate) => candidate.path === sourcePath(path));
   if (!record || duplicates.length) throw new Error(`Expected one coverage record for ${path}`);
   return record;
 }
@@ -70,6 +74,7 @@ for (const record of [
   validateTotals(record, 'FNF', 'FNH');
 }
 // Registration functions run on module load. Match the Rust entry itself.
-if (!bridge.lines.some((line) => /^FNDA:[1-9]\d*,(?:.*14)?inspect_native(?:\.llvm\.\d+)?$/.test(line))) {
+if (counter(bridge, 'FNH') === 0 ||
+    !bridge.lines.some((line) => /^FNDA:[1-9]\d*,(?:.*14)?inspect_native(?:\.llvm\.\d+)?$/.test(line))) {
   throw new Error('Rust coverage has no execution of the Node inspection bridge');
 }

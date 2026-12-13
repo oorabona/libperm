@@ -29,7 +29,8 @@ export type LinkMode = 'followTarget' | 'inspectLink';
  *
  * @param path - The filesystem path to inspect.
  * @param mode - How the final component is resolved if it is a link.
- * @returns The recorded metadata and ACL for the native platform.
- * @throws A TypeError for invalid arguments, or an I/O error with code ERR_LIBPERM_IO.
+ * @returns A promise for the recorded metadata and ACL. Invalid arguments
+ * reject the promise with a TypeError. Native I/O failures reject it with
+ * an error whose code is `ERR_LIBPERM_IO`.
  */
 export function inspect(path: string, mode: LinkMode): Promise<Inspection>;
