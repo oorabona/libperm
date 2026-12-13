@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { mkdirSync, rmdirSync, symlinkSync } from 'node:fs';
-import { join } from 'node:path';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdirSync, rmdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { join, relative, toNamespacedPath } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import libperm from '@oorabona/libperm';
@@ -113,6 +113,28 @@ test('inspect keeps unresolved SIDs', () => fixture(async (root) => {
       flags: 0, kind: { type: 'allow', mask: 129, trustee: { sid: unresolved, account: null } },
     }]);
   });
+}));
+
+test('ordinary long paths select the same file as an explicit extended-length path', () => fixture(async (root) => {
+  const directory = join(root, 'a'.repeat(145), 'b'.repeat(130));
+  mkdirSync(directory, { recursive: true });
+  const file = join(directory, 'réglages.txt');
+  writeFileSync(file, 'fixture');
+  const expected = await libperm.inspect(toNamespacedPath(file), 'followTarget');
+  assert.ok(expected.platform === 'windows' && expected.dacl.type === 'entries');
+
+  const path = relative(root, file);
+  assert.ok(path.length > 260);
+  const facade = new URL('../index.cjs', import.meta.url).href;
+  const run = spawnSync(process.execPath, ['--input-type=module', '--eval', `
+    const { default: api } = await import(process.argv[1]);
+    const result = await api.inspect(process.argv[2], 'followTarget');
+    process.stdout.write(JSON.stringify(result));
+  `, facade, path], { cwd: root, encoding: 'utf8' });
+  assert.ifError(run.error);
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(run.stdout, JSON.stringify(expected));
+  assert.deepEqual(await libperm.inspect(file, 'followTarget'), expected);
 }));
 
 test('link mode selects the junction or its target', () => fixture(async (root) => {
