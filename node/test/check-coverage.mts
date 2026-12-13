@@ -59,9 +59,13 @@ if (!backend) throw new Error(`No coverage backend for ${process.platform}`);
 const js = readReport(jsFile, resolve('node'));
 const facade = requireRecord(js, resolve('node', 'index.cjs'));
 if (js.length !== 1) throw new Error('JavaScript coverage must contain only the façade');
-validateTotals(facade, 'LF', 'LH', 1);
-validateTotals(facade, 'FNF', 'FNH');
-validateTotals(facade, 'BRF', 'BRH');
+for (const [foundTag, hitTag] of [['LF', 'LH'], ['FNF', 'FNH'], ['BRF', 'BRH']] as const) {
+  const found = counter(facade, foundTag);
+  const hit = counter(facade, hitTag);
+  if (found === 0 || hit !== found) {
+    throw new Error(`${facade.path}: expected full JavaScript coverage, got ${hit}/${found} for ${hitTag}/${foundTag}`);
+  }
+}
 
 const rust = readReport(rustFile, process.cwd());
 const bridge = requireRecord(rust, resolve('node', 'src', 'lib.rs'));

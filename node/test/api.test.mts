@@ -32,6 +32,15 @@ test('missing path rejects with the native I/O error', () =>
     await assert.rejects(libperm.inspect(join(root, 'missing'), 'followTarget'), ioError('NotFound', 2));
   }));
 
+test('rejects a response with an unknown native status', async ({ mock }) => {
+  const require = createRequire(import.meta.url);
+  const native = require('../native/libperm.node');
+  mock.method(native, 'inspectNative', async () => ({ status: 'unknown' }));
+  await assert.rejects(libperm.inspect('fixture.txt', 'followTarget'), {
+    message: 'Unrecognized native libperm result',
+  });
+});
+
 test('the TypeScript example reads a fixture and reports missing paths', () =>
   fixture(async (root) => {
     const path = join(root, 'example.txt');

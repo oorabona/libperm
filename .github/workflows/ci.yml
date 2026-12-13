@@ -43,6 +43,27 @@ jobs:
             Add-Content -LiteralPath $env:GITHUB_ENV -Value "$name=$value" -Encoding utf8
           }
       - run: cargo test --locked
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: node/package.json
+      - run: pnpm install --frozen-lockfile
+        working-directory: node
+      - run: pnpm build
+        working-directory: node
+      - name: Keep the loaded addon available to LLVM
+        shell: pwsh
+        run: |
+          # napi-rs moves the Cargo library into the Node package under a .node name.
+          $library = switch ($env:RUNNER_OS) {
+            'Windows' { 'libperm_node.dll' }
+            'Linux' { 'liblibperm_node.so' }
+            'macOS' { 'liblibperm_node.dylib' }
+          }
+          Copy-Item -LiteralPath 'node/native/libperm.node' -Destination (Join-Path $env:CARGO_LLVM_COV_BUILD_DIR "debug/$library")
       - name: Test a loopback NFSv4.2 export
         if: runner.os == 'Linux'
         timeout-minutes: 5
@@ -88,6 +109,11 @@ jobs:
             reads_real_nfsv4_file_directory_and_link_acls -- --ignored --exact |
             tee "$RUNNER_TEMP/libperm-nfsv4-test.log"
           grep -Fq 'test reads_real_nfsv4_file_directory_and_link_acls ... ok' "$RUNNER_TEMP/libperm-nfsv4-test.log"
+          test_name='NFSv4 preserves the numeric principal bytes and native directory ACE fields'
+          LIBPERM_NFS_TEST_ROOT="$client_root" node --test --test-reporter=tap \
+            --test-name-pattern="^$test_name$" node/test/unix.test.mts |
+            tee "$RUNNER_TEMP/libperm-nfsv4-node.log"
+          grep -Eq "^ok [0-9]+ - $test_name$" "$RUNNER_TEMP/libperm-nfsv4-node.log"
       - name: Test unavailable ACLs on exFAT
         if: runner.os == 'macOS'
         shell: bash
@@ -111,6 +137,11 @@ jobs:
             reports_unavailable_acl_and_retains_bsd_metadata -- --ignored --exact |
             tee "$RUNNER_TEMP/libperm-exfat-test.log"
           grep -Fq 'test reports_unavailable_acl_and_retains_bsd_metadata ... ok' "$RUNNER_TEMP/libperm-exfat-test.log"
+          test_name='exFAT reports unavailable ACLs and retains BSD metadata'
+          LIBPERM_MACOS_NO_ACL_ROOT="$volume" node --test --test-reporter=tap \
+            --test-name-pattern="^$test_name$" node/test/unix.test.mts |
+            tee "$RUNNER_TEMP/libperm-exfat-node.log"
+          grep -Eq "^ok [0-9]+ - $test_name$" "$RUNNER_TEMP/libperm-exfat-node.log"
       - name: Verify the selected fixture contributed a Rust profile
         if: runner.os != 'Windows'
         shell: bash
@@ -129,27 +160,6 @@ jobs:
           echo '::error::The selected fixture did not produce an instrumented test profile'
           exit 1
       - run: cargo clippy --locked --all-targets -- -D warnings
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: '24'
-          package-manager-cache: false
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        with:
-          package_json_file: node/package.json
-      - run: pnpm install --frozen-lockfile
-        working-directory: node
-      - run: pnpm build
-        working-directory: node
-      - name: Keep the loaded addon available to LLVM
-        shell: pwsh
-        run: |
-          # napi-rs moves the Cargo library into the Node package under a .node name.
-          $library = switch ($env:RUNNER_OS) {
-            'Windows' { 'libperm_node.dll' }
-            'Linux' { 'liblibperm_node.so' }
-            'macOS' { 'liblibperm_node.dylib' }
-          }
-          Copy-Item -LiteralPath 'node/native/libperm.node' -Destination (Join-Path $env:CARGO_LLVM_COV_BUILD_DIR "debug/$library")
       - run: git diff --exit-code -- Cargo.lock node/pnpm-lock.yaml
       - run: cargo test --locked -p libperm-node
       - run: cargo clippy --locked -p libperm-node --all-targets -- -D warnings

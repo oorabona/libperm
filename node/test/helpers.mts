@@ -5,8 +5,8 @@ import { join } from 'node:path';
 
 export const platforms = { win32: 'windows', linux: 'linux', darwin: 'macos' } as const;
 
-export async function fixture(run: (root: string) => Promise<void>): Promise<void> {
-  const root = mkdtempSync(join(tmpdir(), 'libperm-node-'));
+export async function fixture(run: (root: string) => Promise<void>, parent = tmpdir()): Promise<void> {
+  const root = mkdtempSync(join(parent, 'libperm-node-'));
   await withCleanup(() => run(root), () => rmSync(root, { recursive: true, force: true }), root);
 }
 
