@@ -178,11 +178,15 @@ jobs:
         timeout-minutes: 5
         shell: pwsh
         run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
+            throw 'The Windows FAT fixture requires a GitHub-hosted runner'
+          }
           $fixture = Join-Path $env:RUNNER_TEMP ('libperm-fat-' + [guid]::NewGuid().ToString('N'))
           $image = Join-Path $fixture 'fixture.vhdx'
           $commands = Join-Path $fixture 'create.txt'
           New-Item -ItemType Directory -Path $fixture | Out-Null
           $mountAttempted = $false
+          $testFailure = $null
           try {
             # DiskPart creates only the image file. The storage cmdlets bind all
             # subsequent disk writes to the objects returned for this image.
@@ -194,14 +198,24 @@ jobs:
             }
             $mountAttempted = $true
             $mounted = Mount-DiskImage -ImagePath $image -NoDriveLetter -PassThru
+            if (!$mounted.Attached -or $mounted.ImagePath -ne $image) {
+              throw 'The returned disk image does not identify the mounted fixture'
+            }
             $disks = @($mounted | Get-Disk)
             if ($disks.Count -ne 1 -or $disks[0].PartitionStyle -ne 'RAW' -or
                 $disks[0].IsBoot -or $disks[0].IsSystem) {
               throw 'Expected one new raw disk associated with the fixture VHDX'
             }
             $disk = Initialize-Disk -InputObject $disks[0] -PartitionStyle MBR -PassThru
+            if ($null -eq $disk -or $disk.Number -ne $disks[0].Number) {
+              throw 'The initialized disk does not belong to the fixture'
+            }
             $partition = New-Partition -InputObject $disk -UseMaximumSize -AssignDriveLetter
-            $volume = Format-Volume -Partition $partition -FileSystem FAT -Confirm:$false
+            if ($null -eq $partition -or $partition.DiskNumber -ne $disk.Number) {
+              throw 'The returned partition does not belong to the fixture disk'
+            }
+            Format-Volume -Partition $partition -FileSystem FAT -Confirm:$false | Out-Null
+            $volume = $partition | Get-Volume
             if ($volume.FileSystem -ne 'FAT' -or $volume.DriveLetter -notmatch '^[A-Z]$') {
               throw 'Expected a mounted FAT fixture with a drive letter'
             }
@@ -210,7 +224,7 @@ jobs:
 
             $rustTest = 'windows::reports_unavailable_dacl_on_a_volume_without_persistent_acls'
             $env:LLVM_PROFILE_FILE = Join-Path $env:CARGO_LLVM_COV_TARGET_DIR 'fixture-windows-rust-%p-%m.profraw'
-            $rust = cargo test --locked --test inspect $rustTest -- --ignored --exact
+            $rust = cargo test --locked --test inspect $rustTest -- --ignored --exact --nocapture
             $rust | Write-Host
             if ($LASTEXITCODE -ne 0 -or $rust -cnotcontains "test $rustTest ... ok") {
               throw 'The Rust FAT fixture test did not pass'
@@ -228,9 +242,11 @@ jobs:
             foreach ($target in @(@{ Prefix = 'rust'; Function = $rustTest.Split(':')[-1] },
                                   @{ Prefix = 'node'; Function = 'inspect_native' })) {
               $recorded = $false
+              $symbol = '  (?:.*{0})?{1}(?:\.llvm\.\d+)?:' -f $target.Function.Length, [regex]::Escape($target.Function)
+              $executed = "(?m)^$symbol\n(?:^    .*\n)*?^    Function count: [1-9]\d*\s*$"
               foreach ($profile in Get-ChildItem -LiteralPath $env:CARGO_LLVM_COV_TARGET_DIR -Filter "fixture-windows-$($target.Prefix)-*.profraw") {
                 $counts = & $profdata show --counts "--function=$($target.Function)" $profile.FullName
-                if ($LASTEXITCODE -eq 0 -and $counts -match 'Function count: [1-9][0-9]*') {
+                if ($LASTEXITCODE -eq 0 -and ($counts -join "`n") -cmatch $executed) {
                   $recorded = $true
                   break
                 }
@@ -238,14 +254,33 @@ jobs:
               if (!$recorded) { throw "Missing fixture coverage for $($target.Function)" }
               Write-Host "Recorded coverage for $($target.Function)"
             }
+          } catch {
+            $testFailure = $_
           } finally {
-            if ($mountAttempted -and (Get-DiskImage -ImagePath $image).Attached) {
-              Dismount-DiskImage -ImagePath $image | Out-Null
+            $cleanupErrors = [Collections.Generic.List[Exception]]::new()
+            try {
+              if ($mountAttempted -and (Get-DiskImage -ImagePath $image).Attached) {
+                Dismount-DiskImage -ImagePath $image | Out-Null
+                if ((Get-DiskImage -ImagePath $image).Attached) { throw 'Fixture VHDX is still attached' }
+              }
+              [IO.File]::Delete($image)
+            } catch {
+              $cleanupErrors.Add($_.Exception)
             }
-            [IO.File]::Delete($image)
-            [IO.File]::Delete($commands)
-            [IO.Directory]::Delete($fixture)
+            try {
+              [IO.File]::Delete($commands)
+              [IO.Directory]::Delete($fixture)
+              if (Test-Path -LiteralPath $fixture) { throw 'Fixture directory was not removed' }
+            } catch {
+              $cleanupErrors.Add($_.Exception)
+            }
+            if ($cleanupErrors.Count) {
+              if ($testFailure) { $cleanupErrors.Insert(0, $testFailure.Exception) }
+              throw [AggregateException]::new('Could not clean up the Windows FAT fixture', $cleanupErrors.ToArray())
+            }
+            Write-Host 'Removed the Windows FAT fixture'
           }
+          if ($testFailure) { throw $testFailure }
       - name: Test a loopback NFSv4.2 export
         if: runner.os == 'Linux'
         timeout-minutes: 5

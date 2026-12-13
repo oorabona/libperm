@@ -517,6 +517,7 @@ mod windows {
             }
             Err(error) => return Err(error),
         };
+        println!("Native FAT owner available: {}", expected_owner.is_some());
         assert_eq!(inspected.owner.map(|owner| owner.sid), expected_owner);
         Ok(())
     }
