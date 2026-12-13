@@ -23,15 +23,6 @@ function unwrap(result) {
       const { message, kind, osError } = result.error;
       throw Object.assign(new Error(message), { code: 'ERR_LIBPERM_IO', kind, osError });
     }
-    case 'unsupported':
-      throw Object.assign(new Error('getFilePermissions is available on Windows; use inspect on this platform'), {
-        code: 'ERR_LIBPERM_UNSUPPORTED',
-      });
-    case 'noDacl':
-      throw Object.assign(new Error('The Windows DACL has no native entries'), {
-        code: 'ERR_LIBPERM_NO_DACL_ENTRIES',
-        dacl: result.dacl,
-      });
     default:
       throw new Error('Unrecognized native libperm result');
   }
@@ -48,10 +39,4 @@ async function inspect(path, mode) {
   return unwrap(await native.inspectNative(path, mode === 'inspectLink'));
 }
 
-function getFilePermissions(path) {
-  validatePath(path);
-  return unwrap(native.getFilePermissionsNative(path));
-}
-
 exports.inspect = inspect;
-exports.getFilePermissions = getFilePermissions;

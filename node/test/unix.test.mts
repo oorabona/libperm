@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import libperm from '@oorabona/libperm';
 
-import { fixture, ioError, withCode } from './helpers.mts';
+import { fixture, ioError } from './helpers.mts';
 
 test('owner and mode match the inspected Unix file', () => fixture(async (root) => {
   const file = join(root, '  file.txt ');
@@ -51,13 +51,6 @@ test('an earlier link and parent segment are resolved by the native backend', ()
     await libperm.inspect(`${link}/../child`, 'inspectLink'),
     await libperm.inspect(join(directory, 'child'), 'followTarget'),
   );
-}));
-
-test('legacy unsupported for both an existing and a missing Unix path', () => fixture(async (root) => {
-  const file = join(root, 'file');
-  writeFileSync(file, 'fixture');
-  assert.throws(() => libperm.getFilePermissions(file), withCode('ERR_LIBPERM_UNSUPPORTED'));
-  assert.throws(() => libperm.getFilePermissions(join(root, 'missing')), withCode('ERR_LIBPERM_UNSUPPORTED'));
 }));
 
 if (process.platform === 'linux') {

@@ -8,11 +8,14 @@ import libperm from '@oorabona/libperm';
 
 import { fixture, ioError, platforms } from './helpers.mts';
 
-test('exports exactly two functions', () => {
-  const api: typeof libperm = createRequire(import.meta.url)('@oorabona/libperm');
-  assert.deepEqual(Object.keys(api).sort(), ['getFilePermissions', 'inspect']);
+test('exports only the inspection function and native bridge', () => {
+  const require = createRequire(import.meta.url);
+  const api: typeof libperm = require('@oorabona/libperm');
+  assert.deepEqual(Reflect.ownKeys(api), ['inspect']);
   assert.equal(typeof api.inspect, 'function');
-  assert.equal(typeof api.getFilePermissions, 'function');
+  const native = require('../native/libperm.node');
+  assert.deepEqual(Reflect.ownKeys(native), ['inspectNative']);
+  assert.equal(typeof native.inspectNative, 'function');
 });
 
 test('inspect returns a promise and the native platform discriminant for a Unicode path', () =>

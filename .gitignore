@@ -1,3 +1,6 @@
 /target/
 /node/native/
 /node/node_modules/
+/node/docs/node_modules/
+/docs-site/
+/coverage/

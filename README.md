@@ -39,31 +39,9 @@ temporary exFAT image on macOS.
 
 ## Node.js
 
-Build the private package with Node.js 24.12 or newer, the pnpm version pinned
-in `node/package.json`, and the Rust toolchain for your platform. The compiled
-addon can be loaded on Node.js 24 or newer.
-
-```sh
-cd node
-pnpm install --frozen-lockfile
-pnpm build
-pnpm example ../README.md followTarget
-pnpm typecheck
-pnpm test
-```
-
-The TypeScript example is in [`node/examples/inspect.mts`](node/examples/inspect.mts).
-`inspect(path, mode)` returns a promise with the native model. Choose
-`followTarget` or `inspectLink` for the final component. Filesystem errors
-reject with `ERR_LIBPERM_IO`, the Rust error `kind` and `osError`. The latter
-is `null` when the operating system supplies no error number.
-
-`getFilePermissions(path)` is the synchronous Windows compatibility projection.
-It returns the legacy five-field objects and follows the final link to its
-target. The predecessor inspected the link itself. Use `inspect(path,
-'inspectLink')` to read the link's native ACL. On Linux and macOS the legacy
-function throws `ERR_LIBPERM_UNSUPPORTED`. Linux needs `setfacl` from the
-distribution's ACL tools to run the Node test suite.
+The Node.js addon exposes asynchronous `inspect(path, mode)` on all three
+platforms. The [Node.js guide](node/README.md) includes the source build,
+TypeScript example and native ACL models.
 
 ## License
 
