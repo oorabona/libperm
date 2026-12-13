@@ -105,6 +105,18 @@ test('inspect preserves empty and null DACLs', () => fixture(async (root) => {
   }
 }));
 
+const noAclRoot = process.env.LIBPERM_TEST_NO_ACL_ROOT;
+if (noAclRoot) {
+  test('FAT reports unavailable DACLs and no DACL flags', () => fixture(async (root) => {
+    const file = join(root, 'fixture.txt');
+    writeFileSync(file, 'fixture');
+    const result = await libperm.inspect(file, 'followTarget');
+    assert.equal(result.platform, 'windows');
+    assert.deepEqual(result.dacl, { type: 'unavailable' });
+    assert.equal(result.daclFlags, null);
+  }, noAclRoot));
+}
+
 test('inspect keeps unresolved SIDs', () => fixture(async (root) => {
   const path = join(root, 'unresolved');
   const unresolved = 'S-1-5-21-999999999-999999999-999999999-4242424';

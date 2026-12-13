@@ -31,7 +31,7 @@ mod windows {
         Inspection, LinkMode, WindowsAce, WindowsAceKind, WindowsDacl, WindowsInspection, inspect,
     };
     use windows_sys::Win32::{
-        Foundation::{ERROR_SUCCESS, LocalFree},
+        Foundation::{ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED, ERROR_SUCCESS, LocalFree},
         Globalization::lstrlenW,
         Security::{
             Authorization::{
@@ -140,8 +140,11 @@ mod windows {
     }
 
     fn native_descriptor(path: &Path) -> io::Result<Vec<u32>> {
+        native_descriptor_with(path, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION)
+    }
+
+    fn native_descriptor_with(path: &Path, requested: u32) -> io::Result<Vec<u32>> {
         let path = wide(path.as_os_str());
-        let requested = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
         let mut size = 0;
         // SAFETY: a zero-length null buffer requests the descriptor size. The
         // second call receives a suitably aligned buffer of at least that size.
@@ -165,7 +168,7 @@ mod windows {
         }
     }
 
-    fn native_owner(descriptor: &[u32]) -> io::Result<String> {
+    fn native_owner(descriptor: &[u32]) -> io::Result<Option<String>> {
         let mut owner = null_mut();
         let mut defaulted = 0;
         let mut result = null_mut();
@@ -177,15 +180,20 @@ mod windows {
                 &mut owner,
                 &mut defaulted,
             ) == 0
-                || ConvertSidToStringSidW(owner, &mut result) == 0
             {
                 return Err(io::Error::last_os_error());
             }
+            if owner.is_null() {
+                return Ok(None);
+            }
+            if ConvertSidToStringSidW(owner, &mut result) == 0 {
+                return Err(io::Error::last_os_error());
+            }
             let _result = LocalMemory(result.cast());
-            Ok(
+            Ok(Some(
                 String::from_utf16(slice::from_raw_parts(result, lstrlenW(result) as usize))
                     .unwrap(),
-            )
+            ))
         }
     }
 
@@ -222,7 +230,7 @@ mod windows {
             ErrorKind::PermissionDenied
         );
         let inspected = inspect_windows(&path).expect("inspect file with metadata-only access");
-        assert_eq!(inspected.owner.unwrap().sid, native_owner(&before)?);
+        assert_eq!(Some(inspected.owner.unwrap().sid), native_owner(&before)?);
         assert_eq!(
             native_descriptor(&path).expect("snapshot fixture after inspection"),
             before
@@ -495,10 +503,21 @@ mod windows {
         let fixture = Fixture::in_directory(Path::new(&root))?;
         let path = fixture.file("no-persistent-acl.txt")?;
         let inspected = inspect_windows(&path)?;
-        let descriptor = native_descriptor(&path)?;
-        assert_eq!(inspected.owner.unwrap().sid, native_owner(&descriptor)?);
         assert_eq!(inspected.dacl, WindowsDacl::Unavailable);
         assert_eq!(inspected.dacl_flags, None);
+        let expected_owner = match native_descriptor_with(&path, OWNER_SECURITY_INFORMATION) {
+            Ok(descriptor) => native_owner(&descriptor)?,
+            Err(error)
+                if matches!(
+                    error.raw_os_error().map(|code| code as u32),
+                    Some(ERROR_INVALID_FUNCTION | ERROR_NOT_SUPPORTED)
+                ) =>
+            {
+                None
+            }
+            Err(error) => return Err(error),
+        };
+        assert_eq!(inspected.owner.map(|owner| owner.sid), expected_owner);
         Ok(())
     }
 }
