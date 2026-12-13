@@ -225,7 +225,7 @@ impl TryFrom<libperm::WindowsDacl> for WindowsDacl {
     fn try_from(dacl: libperm::WindowsDacl) -> Result<Self> {
         use libperm::WindowsDacl as Dacl;
         Ok(match dacl {
-            Dacl::Unavailable => Self::Absent,
+            Dacl::Unavailable => Self::Unavailable,
             Dacl::Absent => Self::Absent,
             Dacl::Null => Self::Null,
             Dacl::Entries(entries) => Self::Entries {
