@@ -136,6 +136,16 @@ test('ordinary long paths select the same file as an explicit extended-length pa
   assert.equal(run.stdout, JSON.stringify(expected));
   assert.deepEqual(await libperm.inspect(file, 'followTarget'), expected);
 
+  if (process.env.LIBPERM_WINDOWS_LOOPBACK_SHARE === '1') {
+    assert.match(file, /^[a-z]:\\/i);
+    // Use the runner's existing SMB share for the drive containing the fixture.
+    const unc = `\\\\localhost\\${file[0]}$${file.slice(2)}`;
+    const remote = await libperm.inspect(toNamespacedPath(unc), 'followTarget');
+    assert.ok(remote.platform === 'windows' && remote.dacl.type === 'entries');
+    assert.equal(remote.owner?.sid, expected.owner?.sid);
+    assert.deepEqual(await libperm.inspect(unc, 'followTarget'), remote);
+  }
+
   const target = join(root, 'target');
   const link = join(directory, 'junction');
   mkdirSync(target);
