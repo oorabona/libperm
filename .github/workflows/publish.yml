@@ -32,7 +32,7 @@ jobs:
           persist-credentials: false
       - name: Verify the release ref and version
         run: |
-          main_sha=$(git ls-remote --exit-code origin refs/heads/main | cut -f1)
+          main_sha=$(git ls-remote --exit-code https://github.com/oorabona/libperm.git refs/heads/main | cut -f1)
           if [[ "$GITHUB_REF" != refs/heads/main || "$main_sha" != "$GITHUB_SHA" || $(git rev-parse HEAD) != "$GITHUB_SHA" ]]; then
             echo '::error::Select the current main branch for a release.'
             exit 1
@@ -44,25 +44,29 @@ jobs:
           fi
       - name: Verify registry availability before requesting credentials
         if: inputs.publish
-        run: |
-          crate_api=https://crates.io/api/v1/crates/libperm
-          registry_status() {
-            curl --silent --show-error --max-time 30 --output /dev/null --write-out '%{http_code}' \
-              --user-agent 'libperm release workflow (https://github.com/oorabona/libperm)' "$1"
-          }
-          crate_status=$(registry_status "$crate_api")
+        run: &verify_registry |
+          response=$(mktemp)
+          trap 'rm -f -- "$response"' EXIT
+          crate_status=$(curl --silent --show-error --max-time 30 --max-filesize 10485760 \
+            --output "$response" --write-out '%{http_code}' \
+            --user-agent 'libperm release workflow (https://github.com/oorabona/libperm)' \
+            https://crates.io/api/v1/crates/libperm)
           case "$crate_status" in
             200) ;;
             404) echo '::error::The first libperm version requires a local upload. See RELEASING.md.'; exit 1 ;;
             *) printf '::error::Unexpected crate response HTTP %s.\n' "$crate_status"; exit 1 ;;
           esac
-          # crates.io ignores SemVer build metadata when enforcing version uniqueness.
-          version_status=$(registry_status "$crate_api/${RELEASE_VERSION%%+*}")
-          case "$version_status" in
-            404) ;;
-            200) echo '::error::This version already exists on crates.io.'; exit 1 ;;
-            *) printf '::error::Unexpected crate version response HTTP %s.\n' "$version_status"; exit 1 ;;
-          esac
+          # The version endpoint uses exact spellings, while registry uniqueness ignores build metadata.
+          jq -e --arg version "${RELEASE_VERSION%%+*}" '
+            .crate.id == "libperm"
+            and (.versions | type == "array" and length > 0)
+            and all(.versions[]; (.num | type == "string"))
+            and ((.crate.versions | sort) == ([.versions[].id] | sort))
+            and (any(.versions[]; (.num | split("+")[0]) == $version) | not)
+          ' "$response" > /dev/null || {
+            echo '::error::The version already exists or crates.io did not return a usable version inventory.'
+            exit 1
+          }
 
   ci:
     needs: verify
@@ -100,19 +104,14 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Confirm the checkout and registry version before authentication
+      - name: Confirm the checkout before authentication
         run: |
           if [[ $(git rev-parse HEAD) != "$GITHUB_SHA" ]]; then
             echo '::error::The checkout must match the verified revision.'
             exit 1
           fi
-          status=$(curl --silent --show-error --max-time 30 --output /dev/null --write-out '%{http_code}' \
-            --user-agent 'libperm release workflow (https://github.com/oorabona/libperm)' \
-            "https://crates.io/api/v1/crates/libperm/${RELEASE_VERSION%%+*}")
-          if [[ "$status" != 404 ]]; then
-            printf '::error::The version is no longer available for publication (HTTP %s).\n' "$status"
-            exit 1
-          fi
+      - name: Recheck registry availability after entering the publication job
+        run: *verify_registry
       - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
         id: auth
       - name: Publish the verified revision
@@ -121,7 +120,7 @@ jobs:
         run: |
           token=$RELEASE_TOKEN
           unset RELEASE_TOKEN
-          main_sha=$(git ls-remote --exit-code origin refs/heads/main | cut -f1)
+          main_sha=$(git ls-remote --exit-code https://github.com/oorabona/libperm.git refs/heads/main | cut -f1)
           version=$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "libperm").version')
           if [[ "$GITHUB_REF" != refs/heads/main || "$main_sha" != "$GITHUB_SHA" || $(git rev-parse HEAD) != "$GITHUB_SHA" || "$RELEASE_VERSION" != "$version" ]]; then
             echo '::error::The release candidate changed. Start a new dry run from main.'

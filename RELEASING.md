@@ -39,7 +39,7 @@ if ($LASTEXITCODE) { throw 'The publish dry run failed.' }
 cargo package --locked --registry crates-io -p libperm
 if ($LASTEXITCODE) { throw 'Cargo could not build the release archive.' }
 $archive = 'target/package/libperm-0.1.0.crate'
-$releaseDigest = (Get-FileHash -Algorithm SHA256 $archive).Hash.ToLowerInvariant()
+$releaseDigest = (Get-FileHash -Algorithm SHA256 $archive -ErrorAction Stop).Hash.ToLowerInvariant()
 "$releaseSha libperm 0.1.0 SHA-256 $releaseDigest"
 ```
 
@@ -56,12 +56,17 @@ invoking Cargo.
 $secret = Read-Host 'One-off crates.io publish token' -AsSecureString
 try {
     Assert-PackageFiles
+    if ($releaseDigest -notmatch '^[a-f0-9]{64}$' -or (Get-FileHash -Algorithm SHA256 $archive -ErrorAction Stop).Hash.ToLowerInvariant() -ne $releaseDigest) {
+        throw 'Use the archive verified and recorded before the upload.'
+    }
     $availability = Invoke-WebRequest -SkipHttpErrorCheck -UserAgent 'libperm release' -Uri 'https://crates.io/api/v1/crates/libperm'
     if ($availability.StatusCode -ne 404) { throw 'The crate name is no longer confirmed available.' }
-    $main = git ls-remote --exit-code origin refs/heads/main
-    if ($LASTEXITCODE -or ($main -split '\s+')[0] -ne $releaseSha -or (git rev-parse HEAD) -ne $releaseSha -or (git status --porcelain)) {
-        throw 'Use the clean, CI-verified main commit recorded above.'
-    }
+    $currentHead = git rev-parse HEAD
+    if ($LASTEXITCODE -or $currentHead -ne $releaseSha) { throw 'Use the verified release commit.' }
+    $worktreeStatus = git status --porcelain
+    if ($LASTEXITCODE -or $worktreeStatus) { throw 'Use a clean release checkout.' }
+    $main = git ls-remote --exit-code https://github.com/oorabona/libperm.git refs/heads/main
+    if ($LASTEXITCODE -or ($main -split '\s+')[0] -ne $releaseSha) { throw 'The verified commit must still be on main.' }
     $env:CARGO_REGISTRY_TOKEN = [System.Net.NetworkCredential]::new('', $secret).Password
     cargo publish --locked --registry crates-io -p libperm
     if ($LASTEXITCODE) { throw 'Check the registry for the outcome before taking any further action.' }
@@ -72,17 +77,19 @@ try {
 ```
 
 Revoke the named token when finished with it, including on failure or
-interruption.
+interruption. If you cannot identify that token or confirm its revocation,
+record the cleanup as incomplete and leave the other tokens alone.
 
 After the attempt, read `GET /api/v1/crates/libperm/0.1.0` and
 `GET /api/v1/crates/libperm/owners` from crates.io. Download the corresponding
 crate from `https://static.crates.io/crates/libperm/libperm-0.1.0.crate` and
 compare its SHA-256 with both the registry `version.checksum` and the recorded
-local digest. Confirm the owners response lists `oorabona` as a user. A check
-stopped before the command attempted no upload. If the attempt's result or
-the registry evidence is uncertain, repeat only the read-only checks for
-`0.1.0`. A confirmed digest or owner mismatch fails verification. Enable trust
-after the upload is verified.
+local digest. Confirm a complete, successful owners response lists `oorabona`
+as a user. Record a stopped preflight separately from an upload rejected by the
+registry. A missing digest or uncertain upload result leaves verification
+indeterminate. In that case, repeat only the read-only checks for `0.1.0`.
+A confirmed digest or owner mismatch fails verification. Enable trust after the
+upload is verified.
 
 ## Later releases with Trusted Publishing
 
@@ -97,7 +104,7 @@ registering the publisher. In the crate settings, register:
 | Workflow | `publish.yml` |
 | Environment | `crates-io` |
 
-Enable Trusted Publishing only in the crate settings once the binding is set.
+Enable **Trusted Publishing only** mode in the crate settings once the binding is set.
 From `main`, run **Publish Rust crate** with the exact Cargo version. Omit the
 publish option for CI and a credential-free package check. Select it for a new
 version ready to upload. GitHub serializes upload jobs and preserves an upload
