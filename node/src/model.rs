@@ -393,11 +393,43 @@ mod tests {
     use super::*;
 
     #[test]
-    fn nfs_discriminant_keeps_a_present_but_empty_acl() {
+    fn nfs_discriminant_distinguishes_an_absent_and_an_empty_acl() {
+        let absent = libperm::LinuxAcl::NfsV4(libperm::LinuxAclState::Absent);
+        assert!(matches!(
+            LinuxAcl::try_from(absent).unwrap(),
+            LinuxAcl::NfsV4 {
+                value: LinuxNfsV4State::Absent
+            }
+        ));
+
         let value = libperm::LinuxAcl::NfsV4(libperm::LinuxAclState::Present(Vec::new()));
         assert!(matches!(
             LinuxAcl::try_from(value).unwrap(),
             LinuxAcl::NfsV4 { value: LinuxNfsV4State::Present { value } } if value.is_empty()
+        ));
+    }
+
+    #[test]
+    fn posix_state_distinguishes_an_unavailable_attribute() {
+        assert!(matches!(
+            LinuxPosixState::from(libperm::LinuxAclState::Unavailable),
+            LinuxPosixState::Unavailable
+        ));
+    }
+
+    #[test]
+    fn windows_discriminant_keeps_an_absent_dacl() {
+        assert!(matches!(
+            WindowsDacl::try_from(libperm::WindowsDacl::Absent).unwrap(),
+            WindowsDacl::Absent
+        ));
+    }
+
+    #[test]
+    fn macos_discriminant_preserves_an_unrecognized_ace_type() {
+        assert!(matches!(
+            MacosAceKind::try_from(libperm::MacosAceKind::Other(9)).unwrap(),
+            MacosAceKind::Other { value: 9 }
         ));
     }
 }
