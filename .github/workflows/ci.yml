@@ -28,10 +28,20 @@ jobs:
         with:
           tool: cargo-llvm-cov@0.9.2
       - name: Set the shared Rust coverage environment
-        shell: bash
+        shell: pwsh
         run: |
           git rev-parse HEAD
-          cargo llvm-cov show-env >> "$GITHUB_ENV"
+          $assignments = cargo llvm-cov show-env --pwsh
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          foreach ($assignment in $assignments) {
+            if ($assignment -notmatch '^\$env:([A-Z_0-9]+)=') {
+              throw 'Unexpected cargo-llvm-cov environment assignment'
+            }
+            $name = $Matches[1]
+            Invoke-Expression $assignment
+            $value = [Environment]::GetEnvironmentVariable($name, 'Process')
+            Add-Content -LiteralPath $env:GITHUB_ENV -Value "$name=$value" -Encoding utf8
+          }
       - run: cargo test --locked
       - name: Test a loopback NFSv4.2 export
         if: runner.os == 'Linux'
