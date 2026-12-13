@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { mkdirSync, renameSync, rmdirSync, symlinkSync, writeFileSync } from 'node:fs';
-import { join, relative, toNamespacedPath } from 'node:path';
+import { createServer } from 'node:net';
+import { basename, join, relative, toNamespacedPath } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import libperm from '@oorabona/libperm';
@@ -113,6 +115,20 @@ test('inspect keeps unresolved SIDs', () => fixture(async (root) => {
       flags: 0, kind: { type: 'allow', mask: 129, trustee: { sid: unresolved, account: null } },
     }]);
   });
+}));
+
+test('inspect rejects a live named pipe as a non-file object', { timeout: 5000 }, () => fixture(async (root) => {
+  const pipe = `\\\\.\\pipe\\${basename(root)}`;
+  const server = createServer((socket) => socket.end());
+  server.listen(pipe);
+  await once(server, 'listening');
+  try {
+    for (const mode of ['followTarget', 'inspectLink'] as const) {
+      await assert.rejects(libperm.inspect(pipe, mode), ioError('InvalidInput', null));
+    }
+  } finally {
+    await server[Symbol.asyncDispose]();
+  }
 }));
 
 test('ordinary long paths select the same file as an explicit extended-length path', () => fixture(async (root) => {
