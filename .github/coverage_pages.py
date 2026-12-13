@@ -3,6 +3,7 @@
 import json
 import re
 import sys
+from collections import Counter
 from html import escape
 from pathlib import Path
 
@@ -15,9 +16,9 @@ RUNNERS = {
 }
 METRICS = {'lines': ('LH', 'LF'), 'functions': ('FNH', 'FNF'), 'branches': ('BRH', 'BRF')}
 DETAILS = {
-    'lines': ('DA:', r'DA:[1-9][0-9]*,([0-9]+)(?:,[^,\s]+)?'),
-    'functions': ('FNDA:', r'FNDA:([0-9]+),\S.*'),
-    'branches': ('BRDA:', r'BRDA:[1-9][0-9]*,[0-9]+,[0-9]+,([0-9]+|-)'),
+    'lines': ('DA:', r'DA:(?P<key>[1-9][0-9]*),(?P<count>[0-9]+)(?:,[^,\s]+)?'),
+    'functions': ('FNDA:', r'FNDA:(?P<count>[0-9]+),(?P<key>\S.*)'),
+    'branches': ('BRDA:', r'BRDA:(?P<key>[1-9][0-9]*,[0-9]+,[0-9]+),(?P<count>[0-9]+|-)'),
 }
 
 
@@ -35,6 +36,10 @@ def read_lcov(path: Path, *, javascript: bool = False, backend: str | None = Non
         if sources[0] in sources_seen:
             raise ValueError(f'{path}: repeated source record')
         sources_seen.add(sources[0])
+        declarations = [re.fullmatch(r'FN:(?:[0-9]+,){1,2}(\S.*)', line)
+                        for line in lines if line.startswith('FN:')]
+        if any(match is None for match in declarations):
+            raise ValueError(f'{path}: malformed function declarations')
         for metric, tags in METRICS.items():
             prefix, pattern = DETAILS[metric]
             matches = [re.fullmatch(pattern, line) for line in lines if line.startswith(prefix)]
@@ -52,7 +57,14 @@ def read_lcov(path: Path, *, javascript: bool = False, backend: str | None = Non
             # LLVM's combined summaries do not always match its detailed
             # entries for inlined functions and regions. Node's facade does.
             if javascript:
-                executed = sum(match.group(1) not in ('0', '-') for match in matches if match)
+                details = [match for match in matches if match]
+                keys = [match['key'] for match in details]
+                if metric == 'functions':
+                    if Counter(keys) != Counter(match[1] for match in declarations if match):
+                        raise ValueError(f'{path}: facade function details do not match declarations')
+                elif len(keys) != len(set(keys)):
+                    raise ValueError(f'{path}: repeated facade {metric} details')
+                executed = sum(match['count'] != '-' and int(match['count']) > 0 for match in details)
                 if (hit, found) != (executed, len(matches)):
                     raise ValueError(f'{path}: {metric} totals contradict facade details')
             totals[metric][0] += hit

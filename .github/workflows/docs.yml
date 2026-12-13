@@ -69,7 +69,7 @@ jobs:
             --jq '.artifacts[] | select(.expired == false) | [.name, .id] | @tsv')
           for runner in windows-2025 ubuntu-24.04 macos-15 macos-15-intel; do
             name="coverage-$runner"
-            artifact_id=$(awk -v name="$name" '$1 == name {print $2}' <<< "$artifacts")
+            artifact_id=$(awk -F $'\t' -v name="$name" '$1 == name {print $2}' <<< "$artifacts")
             if [[ ! "$artifact_id" =~ ^[0-9]+$ ]]; then
               echo "::error::Expected one unexpired $name artifact for run $run_id"
               exit 1

@@ -31,7 +31,7 @@ def run_renderer(reports: Path, site: Path, metadata: Path) -> subprocess.Comple
 
 def js_report(line_hits: int, branch_hits: int) -> str:
     lines = ''.join(f'DA:{i},{int(i <= line_hits)}\n' for i in range(1, 11))
-    functions = ''.join(f'FNDA:{int(i < 2)},f{i}\n' for i in range(4))
+    functions = ''.join(f'FN:{i + 1},f{i}\nFNDA:{int(i < 2)},f{i}\n' for i in range(4))
     branches = ''.join(f'BRDA:{i + 1},0,0,{int(i < branch_hits)}\n' for i in range(2))
     return (f'SF:index.cjs\n{lines}{functions}{branches}LH:{line_hits}\nLF:10\nFNH:2\nFNF:4\n'
             f'BRH:{branch_hits}\nBRF:2\nend_of_record\n')
@@ -102,11 +102,20 @@ class CoveragePagesTest(unittest.TestCase):
             self.assertIn('Rust macOS min: 40.0%', (site / 'rust-macos.svg').read_text(encoding='utf-8'))
 
             report = reports / 'coverage-macos-15-intel/lcov-js.info'
-            report.write_text(js_report(7, 1).replace('BRH:1\nBRF:2\n', ''), encoding='utf-8')
-            result = run_renderer(reports, root / 'invalid', metadata)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn('invalid branches counters', result.stderr)
-            self.assertFalse((root / 'invalid').exists())
+            for old, new, error in (
+                ('BRH:1\nBRF:2\n', '', 'invalid branches counters'),
+                ('DA:1,1', 'DA:1,00', 'lines totals contradict facade details'),
+                ('DA:2,1', 'DA:1,1', 'repeated facade lines details'),
+                ('BRDA:2,0,0,0', 'BRDA:1,0,0,0', 'repeated facade branches details'),
+                ('FN:1,f0', 'FN:bad', 'malformed function declarations'),
+                ('FNDA:1,f1', 'FNDA:1,f0', 'function details do not match declarations'),
+            ):
+                with self.subTest(error=error):
+                    report.write_text(js_report(7, 1).replace(old, new), encoding='utf-8')
+                    result = run_renderer(reports, root / 'invalid', metadata)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(error, result.stderr)
+                    self.assertFalse((root / 'invalid').exists())
             for missing in ('lcov-js.info', 'lcov-rust.info'):
                 report = reports / 'coverage-macos-15-intel' / missing
                 report.unlink()
