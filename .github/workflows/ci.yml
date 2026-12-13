@@ -173,6 +173,122 @@ jobs:
             'macOS' { 'liblibperm_node.dylib' }
           }
           Copy-Item -LiteralPath 'node/native/libperm.node' -Destination (Join-Path $env:CARGO_LLVM_COV_BUILD_DIR "debug/$library")
+      - name: Test unavailable DACLs on Windows FAT
+        if: runner.os == 'Windows'
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
+            throw 'The Windows FAT fixture requires a GitHub-hosted runner'
+          }
+          $fixture = Join-Path $env:RUNNER_TEMP ('libperm-fat-' + [guid]::NewGuid().ToString('N'))
+          $image = Join-Path $fixture 'fixture.vhdx'
+          $commands = Join-Path $fixture 'create.txt'
+          New-Item -ItemType Directory -Path $fixture | Out-Null
+          $mountAttempted = $false
+          $attachedConfirmed = $false
+          $testFailure = $null
+          try {
+            # DiskPart creates only the image file. The storage cmdlets bind all
+            # subsequent disk writes to the objects returned for this image.
+            ('create vdisk file="{0}" maximum=64 type=expandable' -f $image) |
+              Set-Content -LiteralPath $commands -Encoding ascii
+            & diskpart.exe /s $commands
+            if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $image -PathType Leaf)) {
+              throw 'Could not create the fixture VHDX'
+            }
+            $mountAttempted = $true
+            $mounted = Mount-DiskImage -ImagePath $image -NoDriveLetter -PassThru
+            if (!$mounted.Attached -or $mounted.ImagePath -ne $image) {
+              throw 'The returned disk image does not identify the mounted fixture'
+            }
+            $attachedConfirmed = $true
+            $disks = @($mounted | Get-Disk)
+            if ($disks.Count -ne 1 -or $disks[0].PartitionStyle -ne 'RAW' -or
+                $disks[0].IsBoot -or $disks[0].IsSystem) {
+              throw 'Expected one new raw disk associated with the fixture VHDX'
+            }
+            $disk = Initialize-Disk -InputObject $disks[0] -PartitionStyle MBR -PassThru
+            if ($null -eq $disk -or $disk.Number -ne $disks[0].Number) {
+              throw 'The initialized disk does not belong to the fixture'
+            }
+            $partition = New-Partition -InputObject $disk -UseMaximumSize -AssignDriveLetter
+            if ($null -eq $partition -or $partition.DiskNumber -ne $disk.Number) {
+              throw 'The returned partition does not belong to the fixture disk'
+            }
+            Format-Volume -Partition $partition -FileSystem FAT -Confirm:$false | Out-Null
+            $volume = $partition | Get-Volume
+            if ($volume.FileSystem -ne 'FAT' -or $volume.DriveLetter -notmatch '^[A-Z]$') {
+              throw 'Expected a mounted FAT fixture with a drive letter'
+            }
+            $env:LIBPERM_TEST_NO_ACL_ROOT = '{0}:\' -f $volume.DriveLetter
+            Write-Host "Fixture filesystem: $($volume.FileSystem)"
+
+            $rustTest = 'windows::reports_unavailable_dacl_on_a_volume_without_persistent_acls'
+            $env:LLVM_PROFILE_FILE = Join-Path $env:CARGO_LLVM_COV_TARGET_DIR 'fixture-windows-rust-%p-%m.profraw'
+            $rust = cargo test --locked --test inspect $rustTest -- --ignored --exact --nocapture
+            $rust | Write-Host
+            if ($LASTEXITCODE -ne 0 -or $rust -cnotcontains "test $rustTest ... ok") {
+              throw 'The Rust FAT fixture test did not pass'
+            }
+
+            $nodeTest = 'FAT reports unavailable DACLs and no DACL flags'
+            $env:LLVM_PROFILE_FILE = Join-Path $env:CARGO_LLVM_COV_TARGET_DIR 'fixture-windows-node-%p-%m.profraw'
+            $node = node --test --test-reporter=tap "--test-name-pattern=^$nodeTest$" node/test/windows.test.mts
+            $node | Write-Host
+            if ($LASTEXITCODE -ne 0 -or !($node -cmatch "^ok \d+ - $nodeTest$")) {
+              throw 'The Node FAT fixture test did not pass'
+            }
+
+            $profdata = Join-Path (rustc --print target-libdir) '../bin/llvm-profdata.exe'
+            $rustFunction = $rustTest.Split(':')[-1]
+            # Match the entire Rust v0 function path. Only disambiguators vary
+            # across builds. Registration and closure symbols have other paths.
+            $disambiguator = '(?:s[a-zA-Z0-9]*_)?'
+            $rustSymbol = "_RNvNtC${disambiguator}7inspect7windows${disambiguator}$($rustFunction.Length)$rustFunction"
+            $nodeSymbol = "_RNvC${disambiguator}12libperm_node14inspect_native"
+            foreach ($target in @(@{ Prefix = 'rust'; Function = $rustFunction; Symbol = $rustSymbol },
+                                  @{ Prefix = 'node'; Function = 'inspect_native'; Symbol = $nodeSymbol })) {
+              $recorded = $false
+              $executed = "(?m)^  $($target.Symbol)(?:\.llvm\.\d+)?:\n(?:^    .*\n)*?^    Function count: [1-9]\d*\s*$"
+              foreach ($profile in Get-ChildItem -LiteralPath $env:CARGO_LLVM_COV_TARGET_DIR -Filter "fixture-windows-$($target.Prefix)-*.profraw") {
+                $counts = & $profdata show --counts "--function=$($target.Function)" $profile.FullName
+                if ($LASTEXITCODE -eq 0 -and ($counts -join "`n") -cmatch $executed) {
+                  $recorded = $true
+                  break
+                }
+              }
+              if (!$recorded) { throw "Missing fixture coverage for $($target.Function)" }
+              Write-Host "Recorded coverage for $($target.Function)"
+            }
+          } catch {
+            $testFailure = $_
+          } finally {
+            $cleanupErrors = [Collections.Generic.List[System.Management.Automation.ErrorRecord]]::new()
+            try {
+              if ($attachedConfirmed -or ($mountAttempted -and (Get-DiskImage -ImagePath $image).Attached)) {
+                Dismount-DiskImage -ImagePath $image | Out-Null
+                if ((Get-DiskImage -ImagePath $image).Attached) { throw 'Fixture VHDX is still attached' }
+              }
+              [IO.File]::Delete($image)
+            } catch {
+              $cleanupErrors.Add($_)
+            }
+            try {
+              [IO.File]::Delete($commands)
+              [IO.Directory]::Delete($fixture)
+              if (Test-Path -LiteralPath $fixture) { throw 'Fixture directory was not removed' }
+            } catch {
+              $cleanupErrors.Add($_)
+            }
+            if ($cleanupErrors.Count) {
+              if ($testFailure) { $cleanupErrors.Insert(0, $testFailure) }
+              foreach ($failure in $cleanupErrors) { Write-Error -ErrorRecord $failure -ErrorAction Continue }
+              throw 'Could not clean up the Windows FAT fixture'
+            }
+            Write-Host 'Removed the Windows FAT fixture'
+          }
+          if ($testFailure) { throw $testFailure }
       - name: Test a loopback NFSv4.2 export
         if: runner.os == 'Linux'
         timeout-minutes: 5
