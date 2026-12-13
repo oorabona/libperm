@@ -1,5 +1,6 @@
 """Render public coverage assets from the four reports of one CI run."""
 
+import json
 import re
 import sys
 from html import escape
@@ -21,10 +22,12 @@ def read_lcov(path: Path) -> dict[str, list[int]]:
         raise ValueError(f'{path}: expected complete LCOV records')
     totals = {metric: [0, 0] for metric in METRICS}
     for record in records[:-1]:
-        if sum(line.startswith('SF:') for line in record.splitlines()) != 1:
+        lines = record.splitlines()
+        sources = [line[3:] for line in lines if line.startswith('SF:')]
+        if len(sources) != 1 or not sources[0].strip():
             raise ValueError(f'{path}: expected a source path in each record')
         for metric, tags in METRICS.items():
-            counts = [[line[len(tag) + 1:] for line in record.splitlines()
+            counts = [[line[len(tag) + 1:] for line in lines
                        if line.startswith(f'{tag}:')] for tag in tags]
             if metric == 'branches' and counts == [[], []]:
                 continue
@@ -66,9 +69,24 @@ def write_badge(path: Path, label: str, value: float) -> None:
 ''', encoding='utf-8')
 
 
-def render(reports: Path, destination: Path, run_id: str, commit: str) -> None:
-    if not re.fullmatch(r'[0-9]+', run_id) or not re.fullmatch(r'[0-9a-f]{40}', commit):
-        raise ValueError('Expected a CI run ID and a commit SHA')
+def checked_run(metadata: Path, commit: str) -> str:
+    run = json.loads(metadata.read_text(encoding='utf-8'))
+    expected = {
+        'path': '.github/workflows/ci.yml', 'event': 'push', 'head_branch': 'main',
+        'head_sha': commit, 'status': 'completed', 'conclusion': 'success',
+    }
+    repository = run.get('head_repository') or {}
+    if (repository.get('full_name') != 'oorabona/libperm'
+            or any(run.get(key) != value for key, value in expected.items())):
+        raise ValueError('Coverage requires a successful main CI run for the checked-out revision')
+    run_id = str(run.get('id'))
+    if not re.fullmatch(r'[1-9][0-9]*', run_id) or not re.fullmatch(r'[0-9a-f]{40}', commit):
+        raise ValueError('Expected a valid CI run ID and a commit SHA')
+    return run_id
+
+
+def render(reports: Path, destination: Path, metadata: Path, commit: str) -> None:
+    run_id = checked_run(metadata, commit)
     rust = {runner: read_lcov(reports / f'coverage-{runner}' / 'lcov-rust.info') for runner in RUNNERS}
     js = {runner: read_lcov(reports / f'coverage-{runner}' / 'lcov-js.info') for runner in RUNNERS}
     destination.mkdir(parents=True, exist_ok=True)
@@ -116,4 +134,4 @@ def render(reports: Path, destination: Path, run_id: str, commit: str) -> None:
 
 
 if __name__ == '__main__':
-    render(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], sys.argv[4])
+    render(Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4])
