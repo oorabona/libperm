@@ -183,19 +183,7 @@ fn open_for_security(path: &Path, link_mode: LinkMode) -> io::Result<OwnedHandle
         // prefix, without opening or resolving the final link.
         Err(error) if error.raw_os_error() == Some(ERROR_FILENAME_EXCED_RANGE as i32) => {
             let absolute = path::absolute(path)?;
-            let (prefix, skip) = match absolute.components().next() {
-                Some(Component::Prefix(value)) => match value.kind() {
-                    Prefix::Disk(_) => (r"\\?\", 0),
-                    Prefix::UNC(_, _) => (r"\\?\UNC\", 2),
-                    _ => return Err(error),
-                },
-                _ => return Err(error),
-            };
-            let extended = prefix
-                .encode_utf16()
-                .chain(absolute.as_os_str().encode_wide().skip(skip))
-                .chain([0])
-                .collect::<Vec<_>>();
+            let extended = extended_dos_path(&absolute).ok_or(error)?;
             dos_to_nt_path(&extended)?
         }
         result => result?,
@@ -230,6 +218,24 @@ fn open_for_security(path: &Path, link_mode: LinkMode) -> io::Result<OwnedHandle
     check_status(status)?;
     // SAFETY: a successful NtOpenFile returns a handle owned by the caller.
     Ok(unsafe { OwnedHandle::from_raw_handle(handle) })
+}
+
+fn extended_dos_path(absolute: &Path) -> Option<Vec<u16>> {
+    let Some(Component::Prefix(value)) = absolute.components().next() else {
+        return None;
+    };
+    let (prefix, skip) = match value.kind() {
+        Prefix::Disk(_) => (r"\\?\", 0),
+        Prefix::UNC(_, _) => (r"\\?\UNC\", 2),
+        _ => return None,
+    };
+    Some(
+        prefix
+            .encode_utf16()
+            .chain(absolute.as_os_str().encode_wide().skip(skip))
+            .chain([0])
+            .collect(),
+    )
 }
 
 fn dos_to_nt_path(wide: &[u16]) -> io::Result<NtPath> {
@@ -457,4 +463,25 @@ fn account_component(buffer: &[u16]) -> OsString {
 
 fn invalid_data(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extended_dos_paths_keep_drive_and_unc_spelling() {
+        for (original, extended) in [
+            (r"C:\fixtures\réglages", r"\\?\C:\fixtures\réglages"),
+            (r"\\server\share\réglages", r"\\?\UNC\server\share\réglages"),
+        ] {
+            assert_eq!(
+                extended_dos_path(Path::new(original)).unwrap(),
+                extended.encode_utf16().chain([0]).collect::<Vec<_>>()
+            );
+        }
+        for original in [r"\\.\C:\fixtures", r"\\?\C:\fixtures", r"\fixtures"] {
+            assert_eq!(extended_dos_path(Path::new(original)), None);
+        }
+    }
 }

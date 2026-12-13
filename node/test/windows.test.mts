@@ -135,6 +135,22 @@ test('ordinary long paths select the same file as an explicit extended-length pa
   assert.equal(run.status, 0, run.stderr);
   assert.equal(run.stdout, JSON.stringify(expected));
   assert.deepEqual(await libperm.inspect(file, 'followTarget'), expected);
+
+  const target = join(root, 'target');
+  const link = join(directory, 'junction');
+  mkdirSync(target);
+  symlinkSync(target, link, 'junction');
+  await withCleanup(async () => {
+    assert.deepEqual(await libperm.inspect(link, 'followTarget'), await libperm.inspect(target, 'followTarget'));
+    rmdirSync(target);
+    const junction = await libperm.inspect(link, 'inspectLink');
+    assert.ok(junction.platform === 'windows' && junction.dacl.type === 'entries');
+    await assert.rejects(libperm.inspect(link, 'followTarget'), (error) => {
+      assert.ok(error instanceof Error && 'kind' in error);
+      assert.equal(error.kind, 'NotFound');
+      return true;
+    });
+  }, () => rmdirSync(link), link);
 }));
 
 test('link mode selects the junction or its target', () => fixture(async (root) => {
