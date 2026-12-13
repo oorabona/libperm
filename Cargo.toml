@@ -3,7 +3,11 @@ name = "libperm"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
-publish = false
+description = "Read-only inspection of native file and directory permissions"
+repository = "https://github.com/oorabona/libperm"
+readme = "README.md"
+include = ["/src/**", "/README.md", "/LICENSE"]
+publish = ["crates-io"]
 
 [workspace]
 members = ["node"]
