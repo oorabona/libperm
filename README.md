@@ -24,12 +24,12 @@ Inspection does not change permissions or calculate effective access.
 | macOS | UID, GID, mode, and extended ACLs |
 
 An unavailable ACL is reported separately from an absent ACL and from one
-that is present but empty. See the [native permission models ADR](docs/adr/0001-native-permission-models.md)
+that is present but empty. See the [native permission models ADR](https://github.com/oorabona/libperm/blob/main/docs/adr/0001-native-permission-models.md)
 for the platform-specific details.
 
 ## Tests
 
-Run `cargo test --locked`. Tests that require a specially prepared volume,
+From a repository checkout, run `cargo test --locked`. Tests that require a specially prepared volume,
 NFSv4 export, or additional permissions are marked ignored and document their
 requirements at the test site.
 
@@ -40,7 +40,7 @@ temporary exFAT image on macOS.
 ## Node.js
 
 The Node.js addon exposes asynchronous `inspect(path, mode)` on all three
-platforms. The [Node.js guide](node/README.md) includes the source build,
+platforms. The [Node.js guide](https://github.com/oorabona/libperm/blob/main/node/README.md) includes the source build,
 TypeScript example and native ACL models.
 
 ## License

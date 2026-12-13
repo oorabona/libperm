@@ -1,0 +1,129 @@
+name: Publish Rust crate
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Exact libperm version in Cargo.toml
+        required: true
+        type: string
+      publish:
+        description: Upload to crates.io after verification
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  RELEASE_VERSION: ${{ inputs.version }}
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify the release ref and version
+        run: |
+          main_sha=$(git ls-remote --exit-code origin refs/heads/main | cut -f1)
+          if [[ "$GITHUB_REF" != refs/heads/main || "$main_sha" != "$GITHUB_SHA" || $(git rev-parse HEAD) != "$GITHUB_SHA" ]]; then
+            echo '::error::Select the current main branch for a release.'
+            exit 1
+          fi
+          version=$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "libperm").version')
+          if [[ "$RELEASE_VERSION" != "$version" ]]; then
+            printf '::error::The requested version must match libperm %s.\n' "$version"
+            exit 1
+          fi
+      - name: Verify registry availability before requesting credentials
+        if: inputs.publish
+        run: |
+          crate_api=https://crates.io/api/v1/crates/libperm
+          registry_status() {
+            curl --silent --show-error --max-time 30 --output /dev/null --write-out '%{http_code}' \
+              --user-agent 'libperm release workflow (https://github.com/oorabona/libperm)' "$1"
+          }
+          crate_status=$(registry_status "$crate_api")
+          case "$crate_status" in
+            200) ;;
+            404) echo '::error::The first libperm version requires a local upload. See RELEASING.md.'; exit 1 ;;
+            *) printf '::error::Unexpected crate response HTTP %s.\n' "$crate_status"; exit 1 ;;
+          esac
+          # crates.io ignores SemVer build metadata when enforcing version uniqueness.
+          version_status=$(registry_status "$crate_api/${RELEASE_VERSION%%+*}")
+          case "$version_status" in
+            404) ;;
+            200) echo '::error::This version already exists on crates.io.'; exit 1 ;;
+            *) printf '::error::Unexpected crate version response HTTP %s.\n' "$version_status"; exit 1 ;;
+          esac
+
+  ci:
+    needs: verify
+    uses: ./.github/workflows/ci.yml
+
+  package:
+    needs: verify
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - run: cargo publish --locked --dry-run --registry crates-io -p libperm
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: libperm-${{ inputs.version }}
+          path: target/package/libperm-${{ inputs.version }}.crate
+          if-no-files-found: error
+
+  publish:
+    needs: [ci, package]
+    if: inputs.publish && needs.ci.result == 'success' && needs.package.result == 'success'
+    runs-on: ubuntu-24.04
+    environment: crates-io
+    concurrency:
+      group: crates-io-libperm
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Confirm the checkout and registry version before authentication
+        run: |
+          if [[ $(git rev-parse HEAD) != "$GITHUB_SHA" ]]; then
+            echo '::error::The checkout must match the verified revision.'
+            exit 1
+          fi
+          status=$(curl --silent --show-error --max-time 30 --output /dev/null --write-out '%{http_code}' \
+            --user-agent 'libperm release workflow (https://github.com/oorabona/libperm)' \
+            "https://crates.io/api/v1/crates/libperm/${RELEASE_VERSION%%+*}")
+          if [[ "$status" != 404 ]]; then
+            printf '::error::The version is no longer available for publication (HTTP %s).\n' "$status"
+            exit 1
+          fi
+      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+        id: auth
+      - name: Publish the verified revision
+        env:
+          RELEASE_TOKEN: ${{ steps.auth.outputs.token }}
+        run: |
+          token=$RELEASE_TOKEN
+          unset RELEASE_TOKEN
+          main_sha=$(git ls-remote --exit-code origin refs/heads/main | cut -f1)
+          version=$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "libperm").version')
+          if [[ "$GITHUB_REF" != refs/heads/main || "$main_sha" != "$GITHUB_SHA" || $(git rev-parse HEAD) != "$GITHUB_SHA" || "$RELEASE_VERSION" != "$version" ]]; then
+            echo '::error::The release candidate changed. Start a new dry run from main.'
+            exit 1
+          fi
+          CARGO_REGISTRY_TOKEN="$token" cargo publish --locked --registry crates-io -p libperm
