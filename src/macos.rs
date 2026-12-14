@@ -60,7 +60,7 @@ fn read_acl(file: &File, file_type: FileType) -> io::Result<MacosAcl> {
     };
     if result != 0 {
         let error = io::Error::last_os_error();
-        return if acl_not_supported(&error) || error.kind() == io::ErrorKind::PermissionDenied {
+        return if acl_not_supported(&error) {
             Ok(MacosAcl::Unavailable)
         } else {
             Err(error)
