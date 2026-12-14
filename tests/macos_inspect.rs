@@ -3,7 +3,7 @@
 use std::{
     fs,
     io::{self, ErrorKind},
-    os::unix::fs::{MetadataExt, PermissionsExt, symlink},
+    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, symlink},
     path::{Path, PathBuf},
     process::Command,
     sync::atomic::{AtomicU64, Ordering},
@@ -106,6 +106,35 @@ fn reads_ordered_allow_and_deny_entries_with_their_native_uuid() -> io::Result<(
     assert_ne!(acl.entries[0].principal, [0; 16]);
     assert_eq!(acl.entries[0].mask, 0x0000_0004);
     assert_eq!(acl.entries[1].mask, 0x0000_0002);
+    Ok(())
+}
+
+#[test]
+fn reports_denied_acl_access_even_when_metadata_is_readable() -> io::Result<()> {
+    // SAFETY: geteuid has no arguments or preconditions.
+    if unsafe { libc::geteuid() } == 0 {
+        eprintln!("This fixture requires a non-root user for ACL enforcement");
+        return Ok(());
+    }
+    let fixture = Fixture::new()?;
+    let path = fixture.0.join("acl-denied");
+    fs::File::create_new(&path)?;
+    chmod_fixture(&path, &["-N"])?;
+    assert_eq!(
+        inspect_macos(&path, LinkMode::FollowTarget)?.acl,
+        MacosAcl::Absent
+    );
+    chmod_fixture(&path, &["+a", "group:everyone deny readsecurity"])?;
+    // Confirm the inspection can read metadata using the same open flags.
+    let file = fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_EVTONLY | libc::O_NONBLOCK)
+        .open(&path)?;
+    assert!(file.metadata()?.is_file());
+    assert_eq!(
+        inspect(&path, LinkMode::FollowTarget).unwrap_err().kind(),
+        ErrorKind::PermissionDenied
+    );
     Ok(())
 }
 

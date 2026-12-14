@@ -104,10 +104,19 @@ pub(super) fn inspect(path: &Path, link_mode: LinkMode) -> io::Result<WindowsIns
         }
         Err(error) => return Err(error),
     };
-    let descriptor = buffer.as_mut_ptr().cast();
+    // SAFETY: the query returned a live security descriptor in buffer.
+    unsafe { decode_descriptor(buffer.as_mut_ptr().cast(), persistent_acls) }
+}
+
+// The descriptor must be live and, when persistent_acls is true, include
+// the DACL state returned by the filesystem.
+unsafe fn decode_descriptor(
+    descriptor: PSECURITY_DESCRIPTOR,
+    persistent_acls: bool,
+) -> io::Result<WindowsInspection> {
     let mut owner = null_mut();
     let mut defaulted = 0;
-    // SAFETY: the buffer contains a live descriptor and the slots are writable.
+    // SAFETY: the descriptor is live and the output slots are writable.
     if unsafe { GetSecurityDescriptorOwner(descriptor, &mut owner, &mut defaulted) } == 0 {
         return Err(io::Error::last_os_error());
     }
@@ -468,6 +477,57 @@ fn invalid_data(message: &'static str) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    };
+
+    #[test]
+    fn keeps_the_dacl_when_the_native_descriptor_has_no_owner() -> io::Result<()> {
+        let sddl: Vec<_> = "D:P(A;;0x00000001;;;WD)"
+            .encode_utf16()
+            .chain([0])
+            .collect();
+        let mut descriptor = null_mut();
+        // SAFETY: sddl is NUL-terminated and descriptor is a writable slot.
+        if unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl.as_ptr(),
+                SDDL_REVISION_1,
+                &mut descriptor,
+                null_mut(),
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        let descriptor = LocalAllocation(descriptor);
+
+        // SAFETY: Win32 allocated a live descriptor containing the fixture DACL.
+        let inspection = unsafe { decode_descriptor(descriptor.0, true) }?;
+        assert_eq!(inspection.owner, None);
+        assert_eq!(
+            inspection.dacl_flags,
+            Some(WindowsDaclFlags {
+                protected: true,
+                auto_inherited: false,
+            })
+        );
+        let WindowsDacl::Entries(entries) = inspection.dacl else {
+            panic!("expected the DACL from the descriptor");
+        };
+        assert_eq!(entries.len(), 1);
+        let WindowsAceKind::Allow { mask, trustee } = &entries[0].kind else {
+            panic!("expected the allow ACE from the descriptor");
+        };
+        assert_eq!((*mask, trustee.sid.as_str()), (1, "S-1-1-0"));
+
+        // SAFETY: the same descriptor is still live.
+        let inspection = unsafe { decode_descriptor(descriptor.0, false) }?;
+        assert_eq!(inspection.owner, None);
+        assert_eq!(inspection.dacl, WindowsDacl::Unavailable);
+        assert_eq!(inspection.dacl_flags, None);
+        Ok(())
+    }
 
     #[test]
     fn extended_dos_paths_keep_drive_and_unc_spelling() {
