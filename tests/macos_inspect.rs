@@ -3,7 +3,7 @@
 use std::{
     fs,
     io::{self, ErrorKind},
-    os::unix::fs::{MetadataExt, PermissionsExt, symlink},
+    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, symlink},
     path::{Path, PathBuf},
     process::Command,
     sync::atomic::{AtomicU64, Ordering},
@@ -125,7 +125,12 @@ fn reports_denied_acl_access_even_when_metadata_is_readable() -> io::Result<()> 
         MacosAcl::Absent
     );
     chmod_fixture(&path, &["+a", "group:everyone deny readsecurity"])?;
-    assert!(fs::File::open(&path)?.metadata()?.is_file());
+    // Confirm the inspection can read metadata using the same open flags.
+    let file = fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_EVTONLY | libc::O_NONBLOCK)
+        .open(&path)?;
+    assert!(file.metadata()?.is_file());
     assert_eq!(
         inspect(&path, LinkMode::FollowTarget).unwrap_err().kind(),
         ErrorKind::PermissionDenied
