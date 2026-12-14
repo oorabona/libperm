@@ -160,6 +160,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn rejects_a_posix_acl_with_an_unknown_format_version() {
+        let bytes = [
+            3, 0, 0, 0, // unsupported ACL version; Linux uses version 2
+            1, 0, 7, 0, 255, 255, 255, 255, // owner, rwx
+            4, 0, 5, 0, 255, 255, 255, 255, // group, r-x
+            32, 0, 0, 0, 255, 255, 255, 255, // other, ---
+        ];
+        assert_eq!(
+            decode_posix_acl(&bytes).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
+
+    #[test]
     fn decodes_audit_and_alarm_and_rejects_truncated_xdr() {
         let bytes = [
             0, 0, 0, 2, // entry count

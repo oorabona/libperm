@@ -110,6 +110,30 @@ fn reads_ordered_allow_and_deny_entries_with_their_native_uuid() -> io::Result<(
 }
 
 #[test]
+fn reports_denied_acl_access_even_when_metadata_is_readable() -> io::Result<()> {
+    // SAFETY: geteuid has no arguments or preconditions.
+    if unsafe { libc::geteuid() } == 0 {
+        eprintln!("This fixture requires a non-root user for ACL enforcement");
+        return Ok(());
+    }
+    let fixture = Fixture::new()?;
+    let path = fixture.0.join("acl-denied");
+    fs::File::create_new(&path)?;
+    chmod_fixture(&path, &["-N"])?;
+    assert_eq!(
+        inspect_macos(&path, LinkMode::FollowTarget)?.acl,
+        MacosAcl::Absent
+    );
+    chmod_fixture(&path, &["+a", "group:everyone deny readsecurity"])?;
+    assert!(fs::File::open(&path)?.metadata()?.is_file());
+    assert_eq!(
+        inspect(&path, LinkMode::FollowTarget).unwrap_err().kind(),
+        ErrorKind::PermissionDenied
+    );
+    Ok(())
+}
+
+#[test]
 fn reports_inheritance_on_a_new_child_file() -> io::Result<()> {
     let fixture = Fixture::new()?;
     let parent = fixture.0.join("parent");
