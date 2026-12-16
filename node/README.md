@@ -9,9 +9,8 @@
 [![Rust line coverage on macOS](https://oorabona.github.io/libperm/coverage/rust-macos.svg)](https://oorabona.github.io/libperm/coverage/)
 [![JavaScript facade line coverage](https://oorabona.github.io/libperm/coverage/javascript.svg)](https://oorabona.github.io/libperm/coverage/)
 
-Inspect the native permissions recorded for a file, directory or link on
-Windows, Linux or macOS. The Node package is an alpha built from the public
-repository.
+Inspect native file system permissions and ACLs in read-only mode on Windows,
+Linux, and macOS. The Node package is an alpha built from the public repository.
 
 ## Quick start
 

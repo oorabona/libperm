@@ -3,6 +3,9 @@
   "name": "libperm for Node.js",
   "entryPoints": ["../index.d.cts"],
   "readme": "../README.md",
+  "headings": {
+    "readme": false
+  },
   "out": "../../docs-site",
   "navigationLinks": {
     "Rust API": "https://oorabona.github.io/libperm/rust/libperm/",
